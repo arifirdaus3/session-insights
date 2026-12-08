@@ -15,6 +15,7 @@ declare module 'orca' {
     'text.copy': { input: { text: string }; output: { copied: boolean } }
   }
 }
+const diagnostics = atom<string>('Not loaded')
 const agents = atom<Agent[]>([])
 const sessions = atom<Session[]>([])
 const metrics = atom<Record<string, CodexMetrics | null>>({})
@@ -45,6 +46,17 @@ async function refresh(): Promise<void> {
     host.call('agents.list', {}),
     plugin.request('sessions.list')
   ])
+  const contextResult = await Promise.allSettled([host.call('workspace.readContext', {})])
+  const context = contextResult[0]
+  let diagnostic = context.status === 'fulfilled' ? (context.value ? `Workspace: ${context.value.displayName}; workspace ID available: ${Boolean(context.value.workspaceId)}; terminals: ${context.value.terminals.length}` : 'Workspace: none') : 'Workspace context unavailable'
+  if (context.status === 'fulfilled' && context.value?.workspaceId) {
+    try {
+      const explicit = await host.call('agents.list', { workspaceId: context.value.workspaceId })
+      diagnostic += `; agents for workspace: ${explicit.agents.length}`
+    } catch { diagnostic += '; explicit workspace lookup unavailable' }
+  }
+  diagnostic += `; agents from active workspace: ${agentResult.status === 'fulfilled' ? agentResult.value.agents.length : 'error'}; history sessions: ${historyResult.status === 'fulfilled' ? historyResult.value.sessions.length : 'error'}`
+  if (current === requestId) set(diagnostics, diagnostic)
   if (current !== requestId) return
   if (agentResult.status === 'fulfilled') {
     set(agents, agentResult.value.agents)
@@ -263,6 +275,7 @@ export default function Panel() {
       </Row>
       {read(error) ? <Callout tone="danger" title="Unable to load agents">{read(error)}</Callout> : null}
       {read(historyError) ? <Callout tone="warning" title="Session history unavailable">{read(historyError)}</Callout> : null}
+      {!read(error) && list.length === 0 ? <Text size="xs" muted>{`Diagnostics: ${read(diagnostics)}`}</Text> : null}
       {!read(error) && list.length === 0 ? <EmptyState icon="agent" title="No sessions found" description="Open an agent in this workspace to see its details here." /> : null}
       {list.map((agent) => {
         const session = history.find((item) => agent.sessionId && item.sessionId === agent.sessionId && item.agent === agent.agent)
