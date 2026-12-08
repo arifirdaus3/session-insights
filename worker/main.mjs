@@ -318,6 +318,16 @@ async function codexMetrics(id, outputId = null, commandOnly = false) {
 
 /** @type {import('orca/worker').Activate} */
 export default function activate(orca) {
+  orca.panels.handle('diagnostics.workspace', async (input) => {
+    if (!input || typeof input.name !== 'string') return null
+    const result = await orca.host.call('workspace.list', {})
+    const matches = result.workspaces.filter((workspace) => workspace.name === input.name)
+    if (matches.length !== 1) return { matches: matches.length, agents: null }
+    try {
+      const result = await orca.host.call('agents.list', { workspaceId: matches[0].id })
+      return { matches: 1, agents: result.agents.length }
+    } catch { return { matches: 1, agents: null } }
+  })
   orca.panels.handle('sessions.list', async () => {
     if (!orca.host.has('agent.listSessions')) throw new Error('Agent session history is not available in this version of Orca.')
     return await orca.host.call('agent.listSessions', { limit: 200 })

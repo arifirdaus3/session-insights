@@ -7,6 +7,7 @@ type CodexMetrics = { turns: number; tokenUsage: { totalTokens: number; inputTok
 type Session = { sessionId: string; agent: string; title: string; workspaceId: string | null; hostId: string; branch: string | null; createdAt: number | null; updatedAt: number; messageCount: number; totalTokens: number; running: boolean }
 declare module 'orca' {
   interface PluginRequests {
+    'diagnostics.workspace': { input: { name: string }; output: { matches: number; agents: number | null } | null }
     'session.copy': { input: { sessionId: string }; output: { copied: boolean } }
     'sessions.list': { input: undefined; output: { sessions: Session[]; truncated: boolean } }
     'codex.metrics': { input: { sessionId: string }; output: CodexMetrics | null }
@@ -54,6 +55,12 @@ async function refresh(): Promise<void> {
       const explicit = await host.call('agents.list', { workspaceId: context.value.workspaceId })
       diagnostic += `; agents for workspace: ${explicit.agents.length}`
     } catch { diagnostic += '; explicit workspace lookup unavailable' }
+  }
+  if (context.status === 'fulfilled' && context.value?.displayName) {
+    try {
+      const lookup = await plugin.request('diagnostics.workspace', { name: context.value.displayName })
+      if (lookup) diagnostic += `; matching workspaces: ${lookup.matches}; agents via worker: ${lookup.agents ?? 'unavailable'}`
+    } catch { diagnostic += '; workspace lookup unavailable' }
   }
   diagnostic += `; agents from active workspace: ${agentResult.status === 'fulfilled' ? agentResult.value.agents.length : 'error'}; history sessions: ${historyResult.status === 'fulfilled' ? historyResult.value.sessions.length : 'error'}`
   if (current === requestId) set(diagnostics, diagnostic)
