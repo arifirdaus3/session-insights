@@ -144,3 +144,24 @@ test('Positive Case: a uniquely matching remote workspace is selected automatica
   assert.deepEqual(view.warnings, [])
   await view.unmount()
 })
+
+test('Negative Case: remote preview remains readable when detailed metrics are unavailable', async () => {
+  const host = mockHost({ results: { 'agents.list': { agents: [] }, 'workspace.readContext': null }, requests: {
+    'sessions.list': { sessions: [], truncated: false },
+    'remote.environments': [{ id: '11111111-1111-1111-1111-111111111111', name: 'PC' }],
+    'remote.agents': { agents: [{ orcaSessionId: '22222222-2222-2222-2222-222222222222', workspace: 'Project', worktreeId: 'workspace-1', title: 'Remote session', state: 'done', agent: 'codex' }], truncated: false },
+    'remote.metrics': null,
+    'remote.read': { entries: [{ kind: 'message', role: 'user', text: 'Fallback request' }, { kind: 'message', role: 'assistant', text: '**Fallback answer**' }], limited: true }
+  } })
+  const view = await mount(panel, { host })
+  await view.select({ type: 'Select', label: 'Source' }, '11111111-1111-1111-1111-111111111111')
+  await view.select({ type: 'Select', label: 'Workspace' }, 'workspace-1')
+  await view.toggle({ type: 'Collapsible', label: 'Remote session' })
+  await view.toggle({ type: 'Collapsible', label: 'Conversation · latest entries' })
+  assert.ok(view.find({ type: 'Text', text: /Fallback request/ }))
+  assert.ok(view.find({ type: 'Text', text: 'Detailed activity unavailable' }))
+  await view.toggle({ type: 'Collapsible', label: 'Details' })
+  assert.ok(view.find({ type: 'Markdown' }))
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})

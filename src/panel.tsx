@@ -6,6 +6,7 @@ type Agent = { terminalId: string | null; title: string | null; agent: string | 
 type Activity = { kind: 'file' | 'command'; text: string; status: 'success' | 'failed' | 'unknown'; exitCode: number | null; duration: number | null; itemId?: string | null; hasOutput?: boolean; truncated?: boolean; stats?: { added: number; removed: number } | null }
 type Turn = { id: string; startedAt: number | null; request: string; response: string; llmRequests: number; contextWindow: number | null; requests: { id: string; model: string | null; input: number | null; cached: number | null; output: number | null; total: number | null }[]; tools: { name: string; kind: string; summary: string; input: string; inputKind: string; status: 'success' | 'failed' | 'unknown'; exitCode: number | null }[]; activities: Activity[]; activityGroups: { name: string; activities: Activity[] }[]; files: string[]; fileStats: Record<string, { added: number; removed: number }>; skills: string[]; commands: { command: string; status: 'success' | 'failed' | 'unknown'; exitCode: number | null }[] }
 type CodexMetrics = { turns: number; tokenUsage: { totalTokens: number; inputTokens: number; cachedTokens: number; outputTokens: number } | null; sessionActivity: { tools: { name: string; count: number }[]; skills: string[]; failedCommands: number; failedActivities: Activity[]; models: string[]; llmRequests: number; files: string[]; recordedEdits: Record<string, { added: number; removed: number }>; durationMs: number | null }; context: { input: number; capacity: number } | null; history: Turn[]; historyTruncated: boolean }
+type SessionData = { metadata: Session | null; providerId: string | null; metrics: CodexMetrics | null; partialTurns: Turn[] | null; partialTruncated: boolean }
 type Session = { sessionId: string; agent: string; title: string; workspaceId: string | null; hostId: string; branch: string | null; createdAt: number | null; updatedAt: number; messageCount: number; totalTokens: number; running: boolean }
 declare module 'orca' {
   interface PluginRequests {
@@ -14,7 +15,6 @@ declare module 'orca' {
     'remote.metrics': { input: { environment: string; session: string }; output: { metrics: CodexMetrics | null; providerId: string | null; metadata: Session | null } | null }
     'remote.command': { input: { environment: string; session: string; itemId: string; commandOnly: boolean }; output: { output?: string | null; command?: string | null; truncated: boolean } | null }
     'remote.read': { input: { environment: string; session: string }; output: { entries: RemoteEntry[]; limited: boolean } }
-    'diagnostics.workspace': { input: { name: string }; output: { matches: number; agents: number | null } | null }
     'session.copy': { input: { sessionId: string }; output: { copied: boolean } }
     'sessions.list': { input: undefined; output: { sessions: Session[]; truncated: boolean } }
     'codex.metrics': { input: { sessionId: string }; output: CodexMetrics | null }
@@ -31,9 +31,7 @@ const remoteMetrics = atom<{ session: string; value: { metrics: CodexMetrics | n
 const remoteConversation = atom<{ session: string; entries: RemoteEntry[]; limited: boolean } | null>(null)
 const remoteError = atom<string | null>(null)
 const remoteTruncated = atom(false)
-const remoteDetail = atom<string | null>(null)
 let remoteRequest = 0
-const diagnostics = atom<string>('Not loaded')
 const agents = atom<Agent[]>([])
 const sessions = atom<Session[]>([])
 const metrics = atom<Record<string, CodexMetrics | null>>({})
@@ -64,23 +62,6 @@ async function refresh(): Promise<void> {
     host.call('agents.list', {}),
     plugin.request('sessions.list')
   ])
-  const contextResult = await Promise.allSettled([host.call('workspace.readContext', {})])
-  const context = contextResult[0]
-  let diagnostic = context.status === 'fulfilled' ? (context.value ? `Workspace: ${context.value.displayName}; workspace ID available: ${Boolean(context.value.workspaceId)}; terminals: ${context.value.terminals.length}` : 'Workspace: none') : 'Workspace context unavailable'
-  if (context.status === 'fulfilled' && context.value?.workspaceId) {
-    try {
-      const explicit = await host.call('agents.list', { workspaceId: context.value.workspaceId })
-      diagnostic += `; agents for workspace: ${explicit.agents.length}`
-    } catch { diagnostic += '; explicit workspace lookup unavailable' }
-  }
-  if (context.status === 'fulfilled' && context.value?.displayName) {
-    try {
-      const lookup = await plugin.request('diagnostics.workspace', { name: context.value.displayName })
-      if (lookup) diagnostic += `; matching workspaces: ${lookup.matches}; agents via worker: ${lookup.agents ?? 'unavailable'}`
-    } catch { diagnostic += '; workspace lookup unavailable' }
-  }
-  diagnostic += `; agents from active workspace: ${agentResult.status === 'fulfilled' ? agentResult.value.agents.length : 'error'}; history sessions: ${historyResult.status === 'fulfilled' ? historyResult.value.sessions.length : 'error'}`
-  if (current === requestId) set(diagnostics, diagnostic)
   if (current !== requestId) return
   if (agentResult.status === 'fulfilled') {
     set(agents, agentResult.value.agents)
@@ -200,11 +181,16 @@ async function copySession(sessionId: string): Promise<void> {
     set(copyStatus, { sessionId, message: cause instanceof Error ? cause.message : 'Could not copy session ID', success: false })
   }
 }
+async function requestCommand(sessionId: string, itemId: string, commandOnly: boolean): Promise<{ output?: string | null; command?: string | null; truncated: boolean } | null> {
+  const environment = read(remoteEnvironment)
+  if (environment !== 'local') return await plugin.request('remote.command', { environment, session: sessionId, itemId, commandOnly })
+  return commandOnly ? await plugin.request('command.detail', { sessionId, itemId }) : await plugin.request('command.output', { sessionId, itemId })
+}
 async function loadCommandOutput(selection: { key: string; activity: Activity; sessionId: string | null }): Promise<void> {
   if (!selection.sessionId || !selection.activity.itemId) return
   set(commandOutput, { key: selection.key, loading: true, output: null, truncated: false, error: null })
   try {
-    const result = read(remoteEnvironment) === 'local' ? await plugin.request('command.output', { sessionId: selection.sessionId, itemId: selection.activity.itemId }) : await plugin.request('remote.command', { environment: read(remoteEnvironment), session: selection.sessionId, itemId: selection.activity.itemId, commandOnly: false })
+    const result = await requestCommand(selection.sessionId, selection.activity.itemId, false)
     if (read(selectedActivity)?.key === selection.key) set(commandOutput, { key: selection.key, loading: false, output: (result && 'output' in result ? result.output : null) ?? null, truncated: result?.truncated ?? false, error: null })
   } catch (cause) {
     if (read(selectedActivity)?.key === selection.key) set(commandOutput, { key: selection.key, loading: false, output: null, truncated: false, error: cause instanceof Error ? cause.message : 'Unable to load output.' })
@@ -219,7 +205,7 @@ async function selectCommand(key: string, activity: Activity, sessionId: string 
   if (!sessionId || !activity.itemId || !activity.truncated) return
   set(commandDetail, { key, loading: true, command: null, truncated: false, error: null })
   try {
-    const result = read(remoteEnvironment) === 'local' ? await plugin.request('command.detail', { sessionId, itemId: activity.itemId }) : await plugin.request('remote.command', { environment: read(remoteEnvironment), session: sessionId, itemId: activity.itemId, commandOnly: true })
+    const result = await requestCommand(sessionId, activity.itemId, true)
     if (read(selectedActivity)?.key === key) set(commandDetail, { key, loading: false, command: (result && 'command' in result ? result.command : null) ?? null, truncated: result?.truncated ?? false, error: null })
   } catch (cause) {
     if (read(selectedActivity)?.key === key) set(commandDetail, { key, loading: false, command: null, truncated: false, error: cause instanceof Error ? cause.message : 'Unable to load command.' })
@@ -342,17 +328,27 @@ function CommandEntry({ activity, entryKey, sessionId }: { activity: Activity; e
   </Stack>
 }
 
-function remoteTurns(entries: RemoteEntry[]): { request: string; response: string; tools: number }[] {
-  const turns: { request: string; response: string; tools: number }[] = []
+function remoteTurns(entries: RemoteEntry[]): Turn[] {
+  const turns: Turn[] = []
   for (const entry of entries) {
-    if (entry.kind === 'message' && entry.role === 'user' && entry.text) turns.push({ request: entry.text, response: '', tools: 0 })
+    if (entry.kind === 'message' && entry.role === 'user' && entry.text) turns.push({ id: `partial-${turns.length}`, startedAt: null, request: entry.text, response: '', llmRequests: 0, contextWindow: null, requests: [], tools: [], activities: [], activityGroups: [], files: [], fileStats: {}, skills: [], commands: [] })
     else if (entry.kind === 'message' && entry.role === 'assistant' && entry.text) {
-      if (!turns.length) turns.push({ request: '', response: '', tools: 0 })
+      if (!turns.length) turns.push({ id: 'partial-0', startedAt: null, request: '', response: '', llmRequests: 0, contextWindow: null, requests: [], tools: [], activities: [], activityGroups: [], files: [], fileStats: {}, skills: [], commands: [] })
       const turn = turns[turns.length - 1]
       turn.response = [turn.response, entry.text].filter(Boolean).join('\n\n')
-    } else if (entry.kind === 'tool' && turns.length) turns[turns.length - 1].tools++
+    }
   }
   return turns.reverse()
+}
+
+function localSessionData(agent: Agent, history: Session[], usageBySession: Record<string, CodexMetrics | null>): SessionData {
+  return { metadata: history.find((item) => agent.sessionId && item.sessionId === agent.sessionId && item.agent === agent.agent) ?? null, providerId: agent.sessionId ?? null, metrics: agent.sessionId ? usageBySession[agent.sessionId] ?? null : null, partialTurns: null, partialTruncated: false }
+}
+
+function remoteSessionData(sessionId: string | null | undefined, details: { session: string; value: { metrics: CodexMetrics | null; providerId: string | null; metadata: Session | null } | null } | null, preview: { session: string; entries: RemoteEntry[]; limited: boolean } | null): SessionData {
+  const match = details?.session === sessionId ? details.value : null
+  const fallback = preview?.session === sessionId ? preview : null
+  return { metadata: match?.metadata ?? null, providerId: match?.providerId ?? null, metrics: match?.metrics ?? null, partialTurns: fallback ? remoteTurns(fallback.entries) : null, partialTruncated: fallback?.limited ?? false }
 }
 
 export default function Panel() {
@@ -383,14 +379,16 @@ export default function Panel() {
       </Stack> : null}
       {!remote && read(error) ? <Callout tone="danger" title="Unable to load agents">{read(error)}</Callout> : null}
       {!remote && read(historyError) ? <Callout tone="warning" title="Session history unavailable">{read(historyError)}</Callout> : null}
-      {!remote && !read(error) && list.length === 0 ? <Text size="xs" muted>{`Diagnostics: ${read(diagnostics)}`}</Text> : null}
       {!remote && !read(error) && list.length === 0 ? <EmptyState icon="agent" title="No sessions found" description="Open an agent in this workspace to see its details here." /> : null}
       {(remote ? remoteList.filter((item) => item.worktreeId === workspace).map((item) => ({ terminalId: null, title: item.title, agent: item.agent, state: item.state, stateStartedAt: 0, sessionId: item.orcaSessionId })) : list).map((agent) => {
-        const session = remote ? (remoteUsage?.session === agent.sessionId ? remoteUsage.value?.metadata : null) : history.find((item) => agent.sessionId && item.sessionId === agent.sessionId && item.agent === agent.agent)
-        const usage = remote ? (remoteUsage?.session === agent.sessionId ? remoteUsage.value?.metrics : null) : agent.sessionId ? usageBySession[agent.sessionId] : null
+        const data = remote ? remoteSessionData(agent.sessionId, remoteUsage, conversation) : localSessionData(agent, history, usageBySession)
+        const session = data.metadata
+        const usage = data.metrics
+        const turns = usage?.history ?? data.partialTurns
+        const partial = !usage && data.partialTurns !== null
         const tokens = usage?.tokenUsage
         const sessionKey = agent.sessionId || agent.terminalId || agent.title || 'agent'
-        const displayedSessionId = remote ? (remoteUsage?.session === agent.sessionId ? remoteUsage.value?.providerId : null) : agent.sessionId
+        const displayedSessionId = data.providerId
         const sessionFiles = usage?.sessionActivity?.files ?? []
         const sessionEdits = usage?.sessionActivity?.recordedEdits ?? {}
         const completeSessionEdits = sessionFiles.length > 0 && sessionFiles.every((path) => sessionEdits[path] != null)
@@ -453,12 +451,11 @@ export default function Panel() {
                   </Stack> : null}
                 </Stack>
               </Box>
-              {remote && !usage && conversation?.session === agent.sessionId ? <Collapsible title="Conversation · latest entries"><Stack gap="sm">{remoteTurns(conversation.entries).map((turn, index) => { const key = `${sessionKey}:fallback:${index}`; return <Box border radius="md" padding="sm"><Stack gap="xs"><Text size="sm" truncate>{`You · ${turn.request || 'Request unavailable'}`}</Text><Text size="sm" truncate>{`Agent · ${turn.response || 'Response unavailable'}`}</Text><Collapsible title="Details" open={read(remoteDetail) === key} onChange={(open) => set(remoteDetail, open ? key : null)}>{read(remoteDetail) === key ? <Stack gap="sm"><Markdown content={(turn.request || 'Request unavailable').slice(0, 12000)} /><Markdown content={(turn.response || 'Response unavailable').slice(0, 12000)} /></Stack> : null}</Collapsible></Stack></Box> })}</Stack></Collapsible> : null}
-              {usage ? (
-                <Collapsible title={usage.historyTruncated ? `Conversation · latest ${usage.history.length} of ${usage.turns} turns` : `Conversation · ${usage.history.length} turns`} open={read(openConversation) === sessionKey} onChange={(open) => set(openConversation, open ? sessionKey : null)}>
+              {turns ? (
+                <Collapsible title={partial ? (data.partialTruncated ? 'Conversation · latest entries' : 'Conversation') : usage?.historyTruncated ? `Conversation · latest ${turns.length} of ${usage.turns} turns` : `Conversation · ${turns.length} turns`} open={read(openConversation) === sessionKey} onChange={(open) => set(openConversation, open ? sessionKey : null)}>
                   {read(openConversation) === sessionKey ? (
                   <Stack gap="md">
-                    {usage.history.map((turn) => {
+                    {turns.map((turn) => {
                       const sum = (field: 'input' | 'cached' | 'output') => turn.requests.length && turn.requests.every((request) => request[field] != null) ? turn.requests.reduce((total, request) => total + (request[field] ?? 0), 0) : null
                       const input = sum('input')
                       const cached = sum('cached')
@@ -485,15 +482,15 @@ export default function Panel() {
                       <Stack gap="sm">
                           <Text size="sm" truncate>{`You · ${turn.request || 'Request unavailable'}`}</Text>
                           <Text size="sm" truncate>{`Agent · ${turn.response || 'Response pending or unavailable'}`}</Text>
-                        <Text muted size="xs">{`${started ? started + ' · ' : ''}${turn.llmRequests} requests · ${turn.tools.length} tools · ${turn.files.length} files · ${uniqueSkills.length} skills`}</Text>
-                        <Row gap="xs" wrap><Text muted size="xs">{`${formatCount(uncached)} uncached in · ${formatCount(output)} out ·`}</Text><Text tone={contextTone(lastInput, contextCapacity)} size="xs">{`Context ${contextPercent ?? '—'}`}</Text></Row>
+                        {!partial ? <Text muted size="xs">{`${started ? started + ' · ' : ''}${turn.llmRequests} requests · ${turn.tools.length} tools · ${turn.files.length} files · ${uniqueSkills.length} skills`}</Text> : <Text muted size="xs">Detailed activity unavailable</Text>}
+                        {!partial ? <Row gap="xs" wrap><Text muted size="xs">{`${formatCount(uncached)} uncached in · ${formatCount(output)} out ·`}</Text><Text tone={contextTone(lastInput, contextCapacity)} size="xs">{`Context ${contextPercent ?? '—'}`}</Text></Row> : null}
                         {fileNames.length || failedCommands ? <Row gap="xs" align="center" wrap>
                           {fileNames.length ? <Text muted size="xs">{fileNames.join(' · ')}{extraFiles ? ` · +${extraFiles} files` : ''}</Text> : null}
                           {failedCommands ? <Text tone="danger" size="xs">{failedCommands} non-zero {failedCommands === 1 ? 'exit' : 'exits'}</Text> : null}
                         </Row> : null}
                         <Collapsible title="Details" open={read(openDetails) === `${sessionKey}:${turn.id}`} onChange={(open) => set(openDetails, open ? `${sessionKey}:${turn.id}` : null)}>
                         {read(openDetails) === `${sessionKey}:${turn.id}` ? (
-                        <Stack gap="sm">
+                        partial ? <Stack gap="sm"><Markdown content={(turn.request || 'Request unavailable').slice(0, 12000)} /><Markdown content={(turn.response || 'Response unavailable').slice(0, 12000)} /></Stack> : <Stack gap="sm">
                           <Separator />
                           <Stack gap="sm">
                             <Row justify="between" align="center" gap="xs" wrap>
@@ -563,7 +560,7 @@ export default function Panel() {
                       </Stack>
                       </Box>
                     )})}
-                    <Text muted size="xs">Request counts and skills are based on recorded session data.</Text>
+                    {!partial ? <Text muted size="xs">Request counts and skills are based on recorded session data.</Text> : null}
                   </Stack>
                   ) : null}
                 </Collapsible>
