@@ -353,16 +353,22 @@ export default function activate(orca) {
       if (record.provider !== 'codex' || !Array.isArray(record.providerHandleChain)) return null
       const handle = record.providerHandleChain.at(-1)?.handle
       const providerId = handle?.nativeId || handle?.threadId || handle?.sessionId
-      const metrics = await codexMetrics(providerId)
-      return metrics ? { tokenUsage: metrics.tokenUsage, context: metrics.context, turns: metrics.turns } : null
+      if (input.itemId != null) {
+        if (typeof input.itemId !== 'string' || input.itemId.length > 256) return null
+        return await codexMetrics(providerId, input.itemId, input.commandOnly === true)
+      }
+      return await codexMetrics(providerId)
     } finally { db.close() }
   })
-  orca.panels.handle('remote.metrics', async (input) => {
+  async function remoteMetrics(input) {
     const environment = remoteId(input?.environment)
     const session = remoteId(input?.session)
-    const result = await orcaCli(['plugin', 'dev', 'request', 'arifirdaus3.session-insights', 'metrics.byOrcaSession', '--environment', environment, '--data', JSON.stringify({ session })])
+    const request = { session, ...(typeof input.itemId === 'string' ? { itemId: input.itemId, commandOnly: input.commandOnly === true } : {}) }
+    const result = await orcaCli(['plugin', 'dev', 'request', 'arifirdaus3.session-insights', 'metrics.byOrcaSession', '--environment', environment, '--data', JSON.stringify(request)])
     return result.result
-  })
+  }
+  orca.panels.handle('remote.metrics', remoteMetrics)
+  orca.panels.handle('remote.command', remoteMetrics)
   orca.panels.handle('remote.environments', async () => {
     const result = await orcaCli(['environment', 'list'])
     return result.environments.map(({ id, name }) => ({ id, name }))

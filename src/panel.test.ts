@@ -116,16 +116,16 @@ test('Positive Case: remote source displays selected workspace conversation', as
     'remote.environments': [{ id: '11111111-1111-1111-1111-111111111111', name: 'PC' }],
     'remote.agents': { agents: [{ orcaSessionId: '22222222-2222-2222-2222-222222222222', workspace: 'Project', worktreeId: 'workspace-1', title: 'Remote session', state: 'done', agent: 'codex' }], truncated: false },
     'remote.read': { entries: [{ kind: 'message', role: 'user', text: 'Remote hello' }], limited: true },
-    'remote.metrics': { tokenUsage: { totalTokens: 100, inputTokens: 80, cachedTokens: 30, outputTokens: 20 }, context: { input: 80, capacity: 1000 }, turns: 1 }
+    'remote.metrics': { tokenUsage: { totalTokens: 100, inputTokens: 80, cachedTokens: 30, outputTokens: 20 }, context: { input: 80, capacity: 1000 }, turns: 1, historyTruncated: false, history: [{ id: 'remote-turn', request: 'Remote hello', response: 'Done', requests: [], tools: [], files: [], fileStats: {}, skills: [], commands: [], activities: [], activityGroups: [], llmRequests: 0 }] }
   } })
   const view = await mount(panel, { host })
   await view.select({ type: 'Select', label: 'Source' }, '11111111-1111-1111-1111-111111111111')
   await view.select({ type: 'Select', label: 'Workspace' }, 'workspace-1')
   await view.toggle({ type: 'Collapsible', label: 'Remote session' })
-  await view.toggle({ type: 'Collapsible', label: 'Conversation · latest entries' })
+  await view.toggle({ type: 'Collapsible', label: 'Conversation · 1 turns' })
   assert.ok(view.find({ type: 'Text', text: /Remote hello/ }))
   await view.toggle({ type: 'Collapsible', label: 'Details' })
-  assert.ok(view.find({ type: 'Markdown' }))
+  assert.ok(view.find({ type: 'Text', text: /Remote hello/ }))
   assert.ok(view.find({ type: 'Text', text: '8.0%' }))
   assert.deepEqual(view.errors, [])
   await view.unmount()
