@@ -82,9 +82,12 @@ test('remote metrics resolve the Orca session to the recorded Codex session', as
     await mkdir(dir, { recursive: true })
     await writeFile(join(dir, `rollout-test-${codexId}.jsonl`), JSON.stringify({ type: 'event_msg', payload: { type: 'task_started', turn_id: 'one', model_context_window: 1000 } }) + '\n')
     const handlers = {}
-    activate({ panels: { handle(name, fn) { handlers[name] = fn } } })
+    activate({ panels: { handle(name, fn) { handlers[name] = fn } }, host: { has(name) { return name === 'agent.listSessions' }, async call() { return { sessions: [{ sessionId: codexId, agent: 'codex', branch: 'main', messageCount: 7 }] } } } })
     const result = await handlers['metrics.byOrcaSession']({ session: orcaId })
-    assert.equal(result.turns, 1)
+    assert.equal(result.metrics.turns, 1)
+    assert.equal(result.providerId, codexId)
+    assert.equal(result.metadata.branch, 'main')
+    assert.equal(result.metadata.messageCount, 7)
     assert.equal(await handlers['metrics.byOrcaSession']({ session: '33333333-3333-3333-3333-333333333333' }), null)
   } finally {
     if (previousData === undefined) delete process.env.ORCA_USER_DATA_PATH; else process.env.ORCA_USER_DATA_PATH = previousData

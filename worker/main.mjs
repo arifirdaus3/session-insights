@@ -357,7 +357,15 @@ export default function activate(orca) {
         if (typeof input.itemId !== 'string' || input.itemId.length > 256) return null
         return await codexMetrics(providerId, input.itemId, input.commandOnly === true)
       }
-      return await codexMetrics(providerId)
+      const metrics = await codexMetrics(providerId)
+      let metadata = null
+      if (typeof providerId === 'string' && orca.host?.has('agent.listSessions')) {
+        try {
+          const history = await orca.host.call('agent.listSessions', { limit: 200 })
+          metadata = history.sessions.find((entry) => entry.agent === 'codex' && entry.sessionId === providerId) ?? null
+        } catch { /* Session history is optional. */ }
+      }
+      return { metrics, providerId: typeof providerId === 'string' ? providerId : null, metadata }
     } finally { db.close() }
   })
   async function remoteMetrics(input) {
@@ -389,9 +397,10 @@ export default function activate(orca) {
     return await orca.host.call('agent.listSessions', { limit: 200 })
   })
   async function copyText(text) {
-    if (process.platform !== 'win32') throw new Error('Copy is currently available on Windows only.')
+    const command = process.platform === 'win32' ? 'clip.exe' : process.platform === 'darwin' ? 'pbcopy' : null
+    if (!command) throw new Error('Copy is currently available on Windows and macOS only.')
     await new Promise((resolve, reject) => {
-      const child = spawn('clip.exe', [], { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] })
+      const child = spawn(command, [], { windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'] })
       child.on('error', reject)
       child.stdin.on('error', reject)
       child.on('close', (code) => code === 0 ? resolve() : reject(new Error('Could not copy to clipboard.')))

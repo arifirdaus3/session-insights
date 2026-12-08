@@ -11,7 +11,7 @@ declare module 'orca' {
   interface PluginRequests {
     'remote.environments': { input: undefined; output: { id: string; name: string }[] }
     'remote.agents': { input: { environment: string }; output: { agents: RemoteAgent[]; truncated: boolean } }
-    'remote.metrics': { input: { environment: string; session: string }; output: CodexMetrics | null }
+    'remote.metrics': { input: { environment: string; session: string }; output: { metrics: CodexMetrics | null; providerId: string | null; metadata: Session | null } | null }
     'remote.command': { input: { environment: string; session: string; itemId: string; commandOnly: boolean }; output: { output?: string | null; command?: string | null; truncated: boolean } | null }
     'remote.read': { input: { environment: string; session: string }; output: { entries: RemoteEntry[]; limited: boolean } }
     'diagnostics.workspace': { input: { name: string }; output: { matches: number; agents: number | null } | null }
@@ -27,7 +27,7 @@ const remoteEnvironments = atom<{ id: string; name: string }[]>([])
 const remoteEnvironment = atom('local')
 const remoteAgents = atom<RemoteAgent[]>([])
 const remoteWorkspace = atom('')
-const remoteMetrics = atom<{ session: string; value: CodexMetrics | null } | null>(null)
+const remoteMetrics = atom<{ session: string; value: { metrics: CodexMetrics | null; providerId: string | null; metadata: Session | null } | null } | null>(null)
 const remoteConversation = atom<{ session: string; entries: RemoteEntry[]; limited: boolean } | null>(null)
 const remoteError = atom<string | null>(null)
 const remoteTruncated = atom(false)
@@ -386,10 +386,11 @@ export default function Panel() {
       {!remote && !read(error) && list.length === 0 ? <Text size="xs" muted>{`Diagnostics: ${read(diagnostics)}`}</Text> : null}
       {!remote && !read(error) && list.length === 0 ? <EmptyState icon="agent" title="No sessions found" description="Open an agent in this workspace to see its details here." /> : null}
       {(remote ? remoteList.filter((item) => item.worktreeId === workspace).map((item) => ({ terminalId: null, title: item.title, agent: item.agent, state: item.state, stateStartedAt: 0, sessionId: item.orcaSessionId })) : list).map((agent) => {
-        const session = history.find((item) => agent.sessionId && item.sessionId === agent.sessionId && item.agent === agent.agent)
-        const usage = remote ? (remoteUsage?.session === agent.sessionId ? remoteUsage.value : null) : agent.sessionId ? usageBySession[agent.sessionId] : null
+        const session = remote ? (remoteUsage?.session === agent.sessionId ? remoteUsage.value?.metadata : null) : history.find((item) => agent.sessionId && item.sessionId === agent.sessionId && item.agent === agent.agent)
+        const usage = remote ? (remoteUsage?.session === agent.sessionId ? remoteUsage.value?.metrics : null) : agent.sessionId ? usageBySession[agent.sessionId] : null
         const tokens = usage?.tokenUsage
         const sessionKey = agent.sessionId || agent.terminalId || agent.title || 'agent'
+        const displayedSessionId = remote ? (remoteUsage?.session === agent.sessionId ? remoteUsage.value?.providerId : null) : agent.sessionId
         const sessionFiles = usage?.sessionActivity?.files ?? []
         const sessionEdits = usage?.sessionActivity?.recordedEdits ?? {}
         const completeSessionEdits = sessionFiles.length > 0 && sessionFiles.every((path) => sessionEdits[path] != null)
@@ -409,10 +410,10 @@ export default function Panel() {
               </Grid>
               <Stack gap="none">
                 <Row justify="between" align="center" gap="xs">
-                  <Box grow minWidth={0}><Text muted size="xs" truncate>{session?.branch || 'Branch unavailable'} · Session: {agent.sessionId || 'Not available'}</Text></Box>
-                  <IconButton icon={read(copyStatus)?.sessionId === agent.sessionId && read(copyStatus)?.success ? 'check' : 'copy'} label={read(copyStatus)?.sessionId === agent.sessionId && read(copyStatus)?.success ? 'Session ID copied' : 'Copy session ID'} tooltip={read(copyStatus)?.sessionId === agent.sessionId && read(copyStatus)?.success ? 'Session ID copied' : agent.sessionId ? `Copy session ID: ${agent.sessionId}` : 'Session ID unavailable'} variant="ghost" size="xs" disabled={!agent.sessionId} onPress={() => agent.sessionId && copySession(agent.sessionId)} />
+                  <Box grow minWidth={0}><Text muted size="xs" truncate>{session?.branch || 'Branch unavailable'} · Session: {displayedSessionId || 'Not available'}</Text></Box>
+                  <IconButton icon={read(copyStatus)?.sessionId === displayedSessionId && read(copyStatus)?.success ? 'check' : 'copy'} label={read(copyStatus)?.sessionId === displayedSessionId && read(copyStatus)?.success ? 'Session ID copied' : 'Copy session ID'} tooltip={read(copyStatus)?.sessionId === displayedSessionId && read(copyStatus)?.success ? 'Session ID copied' : displayedSessionId ? `Copy session ID: ${displayedSessionId}` : 'Session ID unavailable'} variant="ghost" size="xs" disabled={!displayedSessionId} onPress={() => displayedSessionId && copySession(displayedSessionId)} />
                 </Row>
-                {read(copyStatus)?.sessionId === agent.sessionId && !read(copyStatus)?.success ? <Text tone="danger" size="xs">{read(copyStatus)?.message}</Text> : null}
+                {read(copyStatus)?.sessionId === displayedSessionId && !read(copyStatus)?.success ? <Text tone="danger" size="xs">{read(copyStatus)?.message}</Text> : null}
               </Stack>
 
               <Box background="muted" radius="sm" padding="sm">
