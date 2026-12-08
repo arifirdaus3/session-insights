@@ -1,4 +1,4 @@
-import { atom, Badge, Box, Button, Callout, CodeView, Collapsible, EmptyState, Grid, Heading, host, IconButton, List, ListItem, on, plugin, read, Row, Select, Separator, set, Spinner, Stack, Text, type PanelContext } from 'orca'
+import { atom, Badge, Box, Button, Callout, CodeView, Collapsible, EmptyState, Grid, Heading, host, IconButton, List, ListItem, Markdown, on, plugin, read, Row, Select, Separator, set, Spinner, Stack, Text, type PanelContext } from 'orca'
 
 type RemoteAgent = { orcaSessionId: string; workspace: string; worktreeId: string; title: string | null; state: string; agent: string }
 type RemoteEntry = { kind: string; role?: string; text?: string; name?: string; state?: string }
@@ -336,6 +336,19 @@ function CommandEntry({ activity, entryKey, sessionId }: { activity: Activity; e
   </Stack>
 }
 
+function remoteTurns(entries: RemoteEntry[]): { request: string; response: string; tools: number }[] {
+  const turns: { request: string; response: string; tools: number }[] = []
+  for (const entry of entries) {
+    if (entry.kind === 'message' && entry.role === 'user' && entry.text) turns.push({ request: entry.text, response: '', tools: 0 })
+    else if (entry.kind === 'message' && entry.role === 'assistant' && entry.text) {
+      if (!turns.length) turns.push({ request: '', response: '', tools: 0 })
+      const turn = turns[turns.length - 1]
+      turn.response = [turn.response, entry.text].filter(Boolean).join('\n\n')
+    } else if (entry.kind === 'tool' && turns.length) turns[turns.length - 1].tools++
+  }
+  return turns.reverse()
+}
+
 export default function Panel() {
   const list = read(agents)
   const history = read(sessions)
@@ -365,10 +378,14 @@ export default function Panel() {
           return <Box border radius="md" padding="sm"><Stack gap="sm">
             <Row gap="xs" align="center"><Box grow minWidth={0}><Collapsible title={agent.title || agent.agent} description={agent.agent} open={expanded} onChange={(open) => { set(openSession, open ? agent.orcaSessionId : null); if (open) void readRemote(agent.orcaSessionId) }} /></Box><Text tone={statusTone} size="xs">{`● ${agent.state}`}</Text></Row>
             {expanded ? <Stack gap="sm"><Text muted size="xs">Token and context metrics are unavailable for remote sessions.</Text>{conversation?.session === agent.orcaSessionId ? <Collapsible title={conversation.limited ? 'Conversation · latest entries' : 'Conversation'}>
-              <Stack gap="sm">{conversation.entries.map((entry, index) => {
-                if (entry.kind !== 'message' || !entry.text) return null
+              <Stack gap="sm">{remoteTurns(conversation.entries).map((turn, index) => {
                 const key = `${agent.orcaSessionId}:${index}`
-                return <Box border radius="md" padding="sm"><Stack gap="xs"><Text size="sm" truncate>{`${entry.role === 'user' ? 'You' : 'Agent'} · ${entry.text}`}</Text><Collapsible title="Details" open={read(remoteDetail) === key} onChange={(open) => set(remoteDetail, open ? key : null)}>{read(remoteDetail) === key ? <Text size="sm">{entry.text.slice(0, 12000)}</Text> : null}</Collapsible></Stack></Box>
+                return <Box border radius="md" padding="sm"><Stack gap="xs">
+                  <Text size="sm" truncate>{`You · ${turn.request || 'Request unavailable'}`}</Text>
+                  <Text size="sm" truncate>{`Agent · ${turn.response || 'Response unavailable'}`}</Text>
+                  <Text muted size="xs">{`${turn.tools} tools · Token and context usage unavailable`}</Text>
+                  <Collapsible title="Details" open={read(remoteDetail) === key} onChange={(open) => set(remoteDetail, open ? key : null)}>{read(remoteDetail) === key ? <Stack gap="sm"><Text size="xs" weight="semibold">You</Text><Markdown content={(turn.request || 'Request unavailable').slice(0, 12000)} /><Text size="xs" weight="semibold">Agent</Text><Markdown content={(turn.response || 'Response unavailable').slice(0, 12000)} /></Stack> : null}</Collapsible>
+                </Stack></Box>
               })}</Stack>
             </Collapsible> : <Text muted size="xs">Loading conversation…</Text>}</Stack> : null}
           </Stack></Box>

@@ -123,6 +123,8 @@ test('Positive Case: remote source displays selected workspace conversation', as
   await view.toggle({ type: 'Collapsible', label: 'Remote session' })
   await view.toggle({ type: 'Collapsible', label: 'Conversation · latest entries' })
   assert.ok(view.find({ type: 'Text', text: /Remote hello/ }))
+  await view.toggle({ type: 'Collapsible', label: 'Details' })
+  assert.ok(view.find({ type: 'Markdown' }))
   assert.ok(view.find({ type: 'Text', text: /Token and context metrics are unavailable/ }))
   assert.deepEqual(view.errors, [])
   await view.unmount()
