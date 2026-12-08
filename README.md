@@ -6,6 +6,10 @@ An Orca sidebar plugin for inspecting agent sessions in the active workspace. It
 
 Install Session Insights from the Orca plugin directory, or install the repository from **Settings → Plugins**. The plugin uses a trusted worker and asks for agent, workspace, and session-history access. Review the access request before installing.
 
+## Remote sessions
+
+Choose a saved Orca environment in **Source**, then choose a workspace. The Orca CLI must be available to the plugin worker and the environment must be connected. Remote sessions show agents known to Orca and up to 100 recent conversation entries, including available tool summaries. They do not provide the full session archive, token or context metrics, or detailed file changes. Remote session IDs are Orca session IDs.
+
 ## Data and limitations
 
 - For local Codex sessions, the worker reads local Codex session files to calculate metrics and display conversation previews. Session data is processed locally; the plugin does not transmit it to a network service.

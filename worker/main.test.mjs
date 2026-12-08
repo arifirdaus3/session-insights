@@ -56,3 +56,10 @@ test('session activity includes turns older than the 50-turn conversation previe
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('remote handlers reject invalid identifiers before invoking the CLI', async () => {
+  const handlers = {}
+  activate({ panels: { handle(name, fn) { handlers[name] = fn } } })
+  await assert.rejects(() => handlers['remote.agents']({ environment: '--help' }), /Invalid remote identifier/)
+  await assert.rejects(() => handlers['remote.read']({ environment: '11111111-1111-1111-1111-111111111111', session: '../bad' }), /Invalid remote identifier/)
+})

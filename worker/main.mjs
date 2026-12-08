@@ -3,7 +3,20 @@ import { createReadStream } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
-import { spawn } from 'node:child_process'
+import { spawn, execFile } from 'node:child_process'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
+async function orcaCli(args) {
+  const { stdout } = await execFileAsync('orca', [...args, '--json'], { timeout: 15000, maxBuffer: 4 * 1024 * 1024, windowsHide: true })
+  const response = JSON.parse(stdout)
+  if (!response.ok) throw new Error(response.error?.message || 'Orca request failed')
+  return response.result
+}
+function remoteId(value) {
+  if (typeof value !== 'string' || !/^[a-f0-9-]{36}$/i.test(value)) throw new Error('Invalid remote identifier')
+  return value
+}
 
 async function findSession(root, id, depth = 0) {
   if (depth > 4) return null
@@ -327,6 +340,21 @@ export default function activate(orca) {
       const result = await orca.host.call('agents.list', { workspaceId: matches[0].id })
       return { matches: 1, agents: result.agents.length }
     } catch { return { matches: 1, agents: null } }
+  })
+  orca.panels.handle('remote.environments', async () => {
+    const result = await orcaCli(['environment', 'list'])
+    return result.environments.map(({ id, name }) => ({ id, name }))
+  })
+  orca.panels.handle('remote.agents', async (input) => {
+    const environment = remoteId(input?.environment)
+    const result = await orcaCli(['agent', 'list', '--environment', environment])
+    return { agents: result.agents.map(({ orcaSessionId, workspace, worktreeId, title, state, agent }) => ({ orcaSessionId, workspace, worktreeId, title, state, agent })), truncated: result.truncated }
+  })
+  orca.panels.handle('remote.read', async (input) => {
+    const environment = remoteId(input?.environment)
+    const session = remoteId(input?.session)
+    const result = await orcaCli(['agent', 'read', `orca_session_id:${session}`, '--environment', environment, '--limit', '100'])
+    return { entries: result.entries, limited: result.limited }
   })
   orca.panels.handle('sessions.list', async () => {
     if (!orca.host.has('agent.listSessions')) throw new Error('Agent session history is not available in this version of Orca.')

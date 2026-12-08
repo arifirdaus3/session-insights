@@ -1,5 +1,7 @@
-import { atom, Badge, Box, Button, Callout, CodeView, Collapsible, EmptyState, Grid, Heading, host, IconButton, List, ListItem, on, plugin, read, Row, Separator, set, Spinner, Stack, Text, type PanelContext } from 'orca'
+import { atom, Badge, Box, Button, Callout, CodeView, Collapsible, EmptyState, Grid, Heading, host, IconButton, List, ListItem, on, plugin, read, Row, Select, Separator, set, Spinner, Stack, Text, type PanelContext } from 'orca'
 
+type RemoteAgent = { orcaSessionId: string; workspace: string; worktreeId: string; title: string | null; state: string; agent: string }
+type RemoteEntry = { kind: string; role?: string; text?: string; name?: string; state?: string }
 type Agent = { terminalId: string | null; title: string | null; agent: string | null; state: string; stateStartedAt: number; sessionId?: string | null; task?: { title: string } | null }
 type Activity = { kind: 'file' | 'command'; text: string; status: 'success' | 'failed' | 'unknown'; exitCode: number | null; duration: number | null; itemId?: string | null; hasOutput?: boolean; truncated?: boolean; stats?: { added: number; removed: number } | null }
 type Turn = { id: string; startedAt: number | null; request: string; response: string; llmRequests: number; contextWindow: number | null; requests: { id: string; model: string | null; input: number | null; cached: number | null; output: number | null; total: number | null }[]; tools: { name: string; kind: string; summary: string; input: string; inputKind: string; status: 'success' | 'failed' | 'unknown'; exitCode: number | null }[]; activities: Activity[]; activityGroups: { name: string; activities: Activity[] }[]; files: string[]; fileStats: Record<string, { added: number; removed: number }>; skills: string[]; commands: { command: string; status: 'success' | 'failed' | 'unknown'; exitCode: number | null }[] }
@@ -7,6 +9,9 @@ type CodexMetrics = { turns: number; tokenUsage: { totalTokens: number; inputTok
 type Session = { sessionId: string; agent: string; title: string; workspaceId: string | null; hostId: string; branch: string | null; createdAt: number | null; updatedAt: number; messageCount: number; totalTokens: number; running: boolean }
 declare module 'orca' {
   interface PluginRequests {
+    'remote.environments': { input: undefined; output: { id: string; name: string }[] }
+    'remote.agents': { input: { environment: string }; output: { agents: RemoteAgent[]; truncated: boolean } }
+    'remote.read': { input: { environment: string; session: string }; output: { entries: RemoteEntry[]; limited: boolean } }
     'diagnostics.workspace': { input: { name: string }; output: { matches: number; agents: number | null } | null }
     'session.copy': { input: { sessionId: string }; output: { copied: boolean } }
     'sessions.list': { input: undefined; output: { sessions: Session[]; truncated: boolean } }
@@ -16,6 +21,14 @@ declare module 'orca' {
     'text.copy': { input: { text: string }; output: { copied: boolean } }
   }
 }
+const remoteEnvironments = atom<{ id: string; name: string }[]>([])
+const remoteEnvironment = atom('local')
+const remoteAgents = atom<RemoteAgent[]>([])
+const remoteWorkspace = atom('')
+const remoteConversation = atom<{ session: string; entries: RemoteEntry[]; limited: boolean } | null>(null)
+const remoteError = atom<string | null>(null)
+const remoteTruncated = atom(false)
+let remoteRequest = 0
 const diagnostics = atom<string>('Not loaded')
 const agents = atom<Agent[]>([])
 const sessions = atom<Session[]>([])
@@ -97,11 +110,48 @@ async function refreshWithFeedback(): Promise<void> {
   if (feedbackTimer) clearTimeout(feedbackTimer)
   set(refreshStatus, 'loading')
   try {
-    await refresh()
-    set(refreshStatus, read(error) || read(historyError) ? 'idle' : 'done')
+    if (read(remoteEnvironment) !== 'local') await selectEnvironment(read(remoteEnvironment))
+    else await refresh()
+    set(refreshStatus, (read(remoteEnvironment) !== 'local' ? read(remoteError) : read(error) || read(historyError)) ? 'idle' : 'done')
     feedbackTimer = setTimeout(() => set(refreshStatus, 'idle'), 1600)
   } catch {
     set(refreshStatus, 'idle')
+  }
+}
+
+async function loadEnvironments(): Promise<void> {
+  try { set(remoteEnvironments, await plugin.request('remote.environments')) }
+  catch { set(remoteEnvironments, []) }
+}
+
+async function selectEnvironment(environment: string): Promise<void> {
+  const current = ++remoteRequest
+  set(remoteEnvironment, environment)
+  set(remoteAgents, [])
+  set(remoteWorkspace, '')
+  set(remoteConversation, null)
+  set(remoteError, null)
+  if (environment === 'local') return
+  try {
+    const result = await plugin.request('remote.agents', { environment })
+    if (current !== remoteRequest) return
+    set(remoteAgents, result.agents)
+    set(remoteTruncated, result.truncated)
+  } catch (cause) {
+    if (current === remoteRequest) set(remoteError, cause instanceof Error ? cause.message : 'Could not load remote agents.')
+  }
+}
+
+async function readRemote(session: string): Promise<void> {
+  const environment = read(remoteEnvironment)
+  const current = ++remoteRequest
+  set(remoteConversation, null)
+  set(remoteError, null)
+  try {
+    const result = await plugin.request('remote.read', { environment, session })
+    if (current === remoteRequest) set(remoteConversation, { session, ...result })
+  } catch (cause) {
+    if (current === remoteRequest) set(remoteError, cause instanceof Error ? cause.message : 'Could not load conversation.')
   }
 }
 
@@ -111,6 +161,7 @@ export function setup(ctx: PanelContext): void {
     on('workspace.changed', () => { void refresh() })
   )
   void refresh()
+  void loadEnvironments()
   ctx.signal.addEventListener('abort', () => { requestId++; if (feedbackTimer) clearTimeout(feedbackTimer); if (copyTimer) clearTimeout(copyTimer) }, { once: true })
 }
 
@@ -271,6 +322,11 @@ export default function Panel() {
   const list = read(agents)
   const history = read(sessions)
   const usageBySession = read(metrics)
+  const remote = read(remoteEnvironment) !== 'local'
+  const workspace = read(remoteWorkspace)
+  const remoteList = read(remoteAgents)
+  const workspaces = [...new Map(remoteList.map((agent) => [agent.worktreeId, agent.workspace])).entries()]
+  const conversation = read(remoteConversation)
   return (
     <Stack gap="sm">
       <Row justify="between" align="center">
@@ -280,11 +336,18 @@ export default function Panel() {
         </Stack>
         {read(refreshStatus) === 'loading' ? <Spinner label="Refreshing sessions" labelHidden /> : <IconButton icon={read(refreshStatus) === 'done' ? 'check' : 'refresh'} label={read(refreshStatus) === 'done' ? 'Sessions refreshed' : 'Refresh sessions'} tooltip={read(refreshStatus) === 'done' ? 'Sessions refreshed' : 'Refresh sessions'} variant="ghost" onPress={refreshWithFeedback} />}
       </Row>
-      {read(error) ? <Callout tone="danger" title="Unable to load agents">{read(error)}</Callout> : null}
-      {read(historyError) ? <Callout tone="warning" title="Session history unavailable">{read(historyError)}</Callout> : null}
-      {!read(error) && list.length === 0 ? <Text size="xs" muted>{`Diagnostics: ${read(diagnostics)}`}</Text> : null}
-      {!read(error) && list.length === 0 ? <EmptyState icon="agent" title="No sessions found" description="Open an agent in this workspace to see its details here." /> : null}
-      {list.map((agent) => {
+      {read(remoteEnvironments).length ? <Select label="Source" value={read(remoteEnvironment)} options={[{ value: 'local', label: 'This computer' }, ...read(remoteEnvironments).map((item) => ({ value: item.id, label: item.name }))]} onChange={(value) => { void selectEnvironment(value) }} /> : null}
+      {remote ? <Stack gap="sm">
+        {read(remoteError) ? <Callout tone="warning" title="Remote data unavailable">{read(remoteError)}</Callout> : null}
+        {workspaces.length ? <Select label="Workspace" value={workspace || undefined} placeholder="Choose a workspace" options={workspaces.map(([id, name]) => ({ value: id, label: name }))} onChange={(value) => { remoteRequest++; set(remoteWorkspace, value); set(remoteConversation, null) }} /> : <Text muted size="sm">No remote agents found.</Text>}
+        {read(remoteTruncated) ? <Text muted size="xs">Some remote agents may be missing.</Text> : null}
+        {remoteList.filter((agent) => agent.worktreeId === workspace).map((agent) => <Stack gap="xs"><Button variant="ghost" onPress={() => { void readRemote(agent.orcaSessionId) }}>{`${agent.title || agent.agent} · ${agent.state}`}</Button>{conversation?.session === agent.orcaSessionId ? <Stack gap="xs"><Text muted size="xs">{conversation.limited ? 'Latest conversation entries (limited to 100)' : 'Conversation'} · Token and context metrics unavailable</Text>{conversation.entries.map((entry) => entry.kind === 'message' && entry.text ? <Stack gap="none"><Text size="xs" weight="semibold">{entry.role || 'Message'}</Text><Text size="sm">{entry.text.slice(0, 12000)}</Text></Stack> : entry.kind === 'tool' ? <Text muted size="xs">{`Tool: ${entry.name || 'unknown'} · ${entry.state || 'unknown'}`}</Text> : null)}</Stack> : null}</Stack>)}
+      </Stack> : null}
+      {!remote && read(error) ? <Callout tone="danger" title="Unable to load agents">{read(error)}</Callout> : null}
+      {!remote && read(historyError) ? <Callout tone="warning" title="Session history unavailable">{read(historyError)}</Callout> : null}
+      {!remote && !read(error) && list.length === 0 ? <Text size="xs" muted>{`Diagnostics: ${read(diagnostics)}`}</Text> : null}
+      {!remote && !read(error) && list.length === 0 ? <EmptyState icon="agent" title="No sessions found" description="Open an agent in this workspace to see its details here." /> : null}
+      {(!remote ? list : []).map((agent) => {
         const session = history.find((item) => agent.sessionId && item.sessionId === agent.sessionId && item.agent === agent.agent)
         const usage = agent.sessionId ? usageBySession[agent.sessionId] : null
         const tokens = usage?.tokenUsage
@@ -471,7 +534,7 @@ export default function Panel() {
           </Box>
         )
       })}
-      {read(truncated) ? <Text muted size="xs">Older sessions may be missing from history.</Text> : null}
+      {!remote && read(truncated) ? <Text muted size="xs">Older sessions may be missing from history.</Text> : null}
     </Stack>
   )
 }
