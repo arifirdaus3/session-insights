@@ -8,7 +8,7 @@ Install Session Insights from the Orca plugin directory, or install the reposito
 
 ## Remote sessions
 
-Choose a saved Orca environment in **Source**, then choose a workspace. The Orca CLI must be available to the plugin worker and the environment must be connected. Remote sessions show agents known to Orca and up to 100 recent conversation entries, including available tool summaries. They do not provide the full session archive, token or context metrics, or detailed file changes. Remote session IDs are Orca session IDs.
+When no local agent is available, the panel automatically selects a remote workspace if exactly one workspace with the same name is found across the saved environments. Otherwise, choose a saved Orca environment in **Source**, then choose a workspace. Workspace names are not unique identifiers; check the selected source and workspace. The Orca CLI must be available to the plugin worker and the environment must be connected. Remote sessions show agents known to Orca and up to 100 recent conversation entries, including available tool summaries. They do not provide the full session archive, token or context metrics, or detailed file changes. Remote session IDs are Orca session IDs.
 
 ## Data and limitations
 

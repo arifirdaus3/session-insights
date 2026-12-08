@@ -28,6 +28,7 @@ const remoteWorkspace = atom('')
 const remoteConversation = atom<{ session: string; entries: RemoteEntry[]; limited: boolean } | null>(null)
 const remoteError = atom<string | null>(null)
 const remoteTruncated = atom(false)
+const remoteDetail = atom<string | null>(null)
 let remoteRequest = 0
 const diagnostics = atom<string>('Not loaded')
 const agents = atom<Agent[]>([])
@@ -120,12 +121,28 @@ async function refreshWithFeedback(): Promise<void> {
 }
 
 async function loadEnvironments(): Promise<void> {
-  try { set(remoteEnvironments, await plugin.request('remote.environments')) }
-  catch { set(remoteEnvironments, []) }
+  try {
+    const environments = await plugin.request('remote.environments')
+    set(remoteEnvironments, environments)
+    const context = await host.call('workspace.readContext', {})
+    const local = await host.call('agents.list', {})
+    if (!context?.displayName || local.agents.length || read(remoteEnvironment) !== 'local') return
+    const candidates = await Promise.allSettled(environments.map(async (environment) => ({ environment, result: await plugin.request('remote.agents', { environment: environment.id }) })))
+    const matches = candidates.flatMap((candidate) => candidate.status === 'fulfilled' ? candidate.value.result.agents.filter((agent) => agent.workspace === context.displayName).map((agent) => ({ environment: candidate.value.environment.id, workspace: agent.worktreeId, result: candidate.value.result })) : [])
+    const identities = [...new Set(matches.map((match) => JSON.stringify([match.environment, match.workspace])))]
+    if (identities.length === 1 && candidates.every((candidate) => candidate.status === 'fulfilled' && !candidate.value.result.truncated) && read(remoteEnvironment) === 'local') {
+      const match = matches[0]
+      set(remoteEnvironment, match.environment)
+      set(remoteAgents, match.result.agents)
+      set(remoteTruncated, match.result.truncated)
+      set(remoteWorkspace, match.workspace)
+    }
+  } catch { set(remoteEnvironments, []) }
 }
 
 async function selectEnvironment(environment: string): Promise<void> {
   const current = ++remoteRequest
+  const previousWorkspace = read(remoteEnvironment) === environment ? read(remoteWorkspace) : ''
   set(remoteEnvironment, environment)
   set(remoteAgents, [])
   set(remoteWorkspace, '')
@@ -136,6 +153,7 @@ async function selectEnvironment(environment: string): Promise<void> {
     const result = await plugin.request('remote.agents', { environment })
     if (current !== remoteRequest) return
     set(remoteAgents, result.agents)
+    if (previousWorkspace && result.agents.some((agent) => agent.worktreeId === previousWorkspace)) set(remoteWorkspace, previousWorkspace)
     set(remoteTruncated, result.truncated)
   } catch (cause) {
     if (current === remoteRequest) set(remoteError, cause instanceof Error ? cause.message : 'Could not load remote agents.')
@@ -158,7 +176,7 @@ async function readRemote(session: string): Promise<void> {
 export function setup(ctx: PanelContext): void {
   ctx.subscriptions.push(
     on('agent.status.changed', () => { void refresh() }),
-    on('workspace.changed', () => { void refresh() })
+    on('workspace.changed', () => { void refresh(); set(remoteEnvironment, 'local'); set(remoteWorkspace, ''); set(remoteConversation, null); void loadEnvironments() })
   )
   void refresh()
   void loadEnvironments()
@@ -341,7 +359,20 @@ export default function Panel() {
         {read(remoteError) ? <Callout tone="warning" title="Remote data unavailable">{read(remoteError)}</Callout> : null}
         {workspaces.length ? <Select label="Workspace" value={workspace || undefined} placeholder="Choose a workspace" options={workspaces.map(([id, name]) => ({ value: id, label: name }))} onChange={(value) => { remoteRequest++; set(remoteWorkspace, value); set(remoteConversation, null) }} /> : <Text muted size="sm">No remote agents found.</Text>}
         {read(remoteTruncated) ? <Text muted size="xs">Some remote agents may be missing.</Text> : null}
-        {remoteList.filter((agent) => agent.worktreeId === workspace).map((agent) => <Stack gap="xs"><Button variant="ghost" onPress={() => { void readRemote(agent.orcaSessionId) }}>{`${agent.title || agent.agent} · ${agent.state}`}</Button>{conversation?.session === agent.orcaSessionId ? <Stack gap="xs"><Text muted size="xs">{conversation.limited ? 'Latest conversation entries (limited to 100)' : 'Conversation'} · Token and context metrics unavailable</Text>{conversation.entries.map((entry) => entry.kind === 'message' && entry.text ? <Stack gap="none"><Text size="xs" weight="semibold">{entry.role || 'Message'}</Text><Text size="sm">{entry.text.slice(0, 12000)}</Text></Stack> : entry.kind === 'tool' ? <Text muted size="xs">{`Tool: ${entry.name || 'unknown'} · ${entry.state || 'unknown'}`}</Text> : null)}</Stack> : null}</Stack>)}
+        {remoteList.filter((agent) => agent.worktreeId === workspace).map((agent) => {
+          const expanded = read(openSession) === agent.orcaSessionId
+          const statusTone = agent.state === 'working' ? 'accent' : agent.state === 'done' ? 'success' : agent.state === 'blocked' ? 'danger' : 'warning'
+          return <Box border radius="md" padding="sm"><Stack gap="sm">
+            <Row gap="xs" align="center"><Box grow minWidth={0}><Collapsible title={agent.title || agent.agent} description={agent.agent} open={expanded} onChange={(open) => { set(openSession, open ? agent.orcaSessionId : null); if (open) void readRemote(agent.orcaSessionId) }} /></Box><Text tone={statusTone} size="xs">{`● ${agent.state}`}</Text></Row>
+            {expanded ? <Stack gap="sm"><Text muted size="xs">Token and context metrics are unavailable for remote sessions.</Text>{conversation?.session === agent.orcaSessionId ? <Collapsible title={conversation.limited ? 'Conversation · latest entries' : 'Conversation'}>
+              <Stack gap="sm">{conversation.entries.map((entry, index) => {
+                if (entry.kind !== 'message' || !entry.text) return null
+                const key = `${agent.orcaSessionId}:${index}`
+                return <Box border radius="md" padding="sm"><Stack gap="xs"><Text size="sm" truncate>{`${entry.role === 'user' ? 'You' : 'Agent'} · ${entry.text}`}</Text><Collapsible title="Details" open={read(remoteDetail) === key} onChange={(open) => set(remoteDetail, open ? key : null)}>{read(remoteDetail) === key ? <Text size="sm">{entry.text.slice(0, 12000)}</Text> : null}</Collapsible></Stack></Box>
+              })}</Stack>
+            </Collapsible> : <Text muted size="xs">Loading conversation…</Text>}</Stack> : null}
+          </Stack></Box>
+        })}
       </Stack> : null}
       {!remote && read(error) ? <Callout tone="danger" title="Unable to load agents">{read(error)}</Callout> : null}
       {!remote && read(historyError) ? <Callout tone="warning" title="Session history unavailable">{read(historyError)}</Callout> : null}

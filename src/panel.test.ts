@@ -120,9 +120,23 @@ test('Positive Case: remote source displays selected workspace conversation', as
   const view = await mount(panel, { host })
   await view.select({ type: 'Select', label: 'Source' }, '11111111-1111-1111-1111-111111111111')
   await view.select({ type: 'Select', label: 'Workspace' }, 'workspace-1')
-  await view.press({ type: 'Button', text: /Remote session/ })
-  assert.ok(view.find({ type: 'Text', text: 'Remote hello' }))
-  assert.ok(view.find({ type: 'Text', text: /Token and context metrics unavailable/ }))
+  await view.toggle({ type: 'Collapsible', label: 'Remote session' })
+  await view.toggle({ type: 'Collapsible', label: 'Conversation · latest entries' })
+  assert.ok(view.find({ type: 'Text', text: /Remote hello/ }))
+  assert.ok(view.find({ type: 'Text', text: /Token and context metrics are unavailable/ }))
   assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('Positive Case: a uniquely matching remote workspace is selected automatically', async () => {
+  const host = mockHost({ results: { 'agents.list': { agents: [] }, 'workspace.readContext': { displayName: 'Project', branch: 'main', terminals: [] } }, requests: {
+    'sessions.list': { sessions: [], truncated: false },
+    'diagnostics.workspace': { matches: 0, agents: null },
+    'remote.environments': [{ id: '11111111-1111-1111-1111-111111111111', name: 'PC' }],
+    'remote.agents': { agents: [{ orcaSessionId: '22222222-2222-2222-2222-222222222222', workspace: 'Project', worktreeId: 'workspace-1', title: 'Remote session', state: 'done', agent: 'codex' }], truncated: false }
+  } })
+  const view = await mount(panel, { host })
+  assert.ok(view.find({ type: 'Collapsible', label: 'Remote session' }))
+  assert.deepEqual(view.warnings, [])
   await view.unmount()
 })
