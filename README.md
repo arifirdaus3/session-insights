@@ -1,0 +1,30 @@
+# Session Insights
+
+An Orca sidebar plugin for inspecting agent sessions in the active workspace. It shows session status, token usage, context usage, tools, skills, recorded file changes, and a preview of the latest conversation turns.
+
+## Installation
+
+Install Session Insights from the Orca plugin directory, or install the repository from **Settings → Plugins**. The plugin uses a trusted worker and asks for agent, workspace, and session-history access. Review the access request before installing.
+
+## Data and limitations
+
+- For local Codex sessions, the worker reads local Codex session files to calculate metrics and display conversation previews. Session data is processed locally; the plugin does not transmit it to a network service.
+- Conversation previews show at most the latest 50 turns. Session totals use recorded session data, including older turns.
+- Context usage and per-request tokens depend on data recorded by Codex. Skill names, tool calls, file changes, and command output may be incomplete when the session format does not record them in a recognized form.
+- Recorded edit counts describe confirmed edits found in the session, not the final Git diff. A non-zero command exit does not always indicate a failure.
+- Detailed Codex metrics are for local sessions; other agents and remote sessions may not provide them. Copying currently requires Windows.
+
+## Development
+
+Requires Orca 1.4.259 or later and Node.js. From the plugin directory:
+
+```powershell
+orca plugin dev watch . --check --json
+orca plugin test . --json
+```
+
+After installation, open the panel using `orca plugin open arifirdaus3.session-insights --panel session-insights --json`. Development-folder plugin keys may differ from the installed key.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

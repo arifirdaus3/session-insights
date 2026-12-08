@@ -1,0 +1,111 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mount, mockHost } from 'orca/testing'
+import * as panel from './panel'
+
+test('Negative Case: failed command shows output only after it is expanded', async () => {
+  const host = mockHost({ results: { 'agents.list': { agents: [{ agent: 'codex', terminalId: null, sessionId: 'test-session', title: 'Test agent', state: 'done', stateStartedAt: 0 }] } }, requests: {
+    'sessions.list': { sessions: [], truncated: false },
+    'command.output': { output: 'error details\nsecond line', truncated: true },
+    'command.detail': { command: 'echo hello\nexit 1', truncated: false },
+    'codex.metrics': { turns: 1, sessionActivity: { tools: [{ name: 'exec', count: 4 }], skills: ['ui', 'typescript'], failedCommands: 1, failedActivities: [{ kind: 'command', text: 'echo hello', truncated: true, status: 'failed', exitCode: 1, duration: 0.2, itemId: 'exec-1', hasOutput: true }], models: ['example-model'], llmRequests: 51, files: ['src/old.ts'], recordedEdits: { 'src/old.ts': { added: 2, removed: 1 } }, durationMs: 7200000 }, context: { input: 80, capacity: 1000 }, tokenUsage: { totalTokens: 100, inputTokens: 80, cachedTokens: 30, outputTokens: 20 }, historyTruncated: false, history: [{ id: 'turn-1', startedAt: 1796650000000, request: 'Hello', response: 'Done', llmRequests: 1, contextWindow: 1000, requests: [{ id: 'request-1', input: 80, cached: 30, output: 20 }], tools: [], files: ['src/a.ts', 'src/b.ts', 'src/c.ts'], fileStats: {}, skills: [], commands: [], activities: [], activityGroups: [{ name: 'exec', activities: [{ kind: 'command', text: 'echo hello\nexit 1', status: 'failed', exitCode: 1, duration: 0.2, itemId: 'exec-1', hasOutput: true, stats: null }] }] }] }
+  } })
+  const view = await mount(panel, { host })
+
+  await view.toggle({ type: 'Collapsible', text: /Test agent/ })
+
+  assert.ok(view.find({ type: 'Text', text: '8.0%' }))
+  assert.ok(view.find({ type: 'Badge', text: /exec.*4/ }))
+  assert.ok(view.find({ type: 'Badge', text: 'typescript' }))
+  assert.ok(view.find({ type: 'Badge', text: 'example-model' }))
+  assert.ok(view.find({ type: 'Text', text: '51' }))
+  assert.ok(view.find({ type: 'Text', text: '2h' }))
+  assert.equal(view.find({ type: 'Text', text: /\+\s*2/ })?.props.tone, 'success')
+  assert.equal(view.find({ type: 'Text', text: /−\s*1/ })?.props.tone, 'danger')
+  await view.toggle({ type: 'Collapsible', label: 'Changed files · 1' })
+  assert.ok(view.find({ type: 'Text', text: 'old.ts' }))
+  assert.ok(view.find({ type: 'Text', text: 'src/' }))
+  assert.ok(view.find({ type: 'Text', text: 'TS' }))
+  assert.ok(view.find({ type: 'Text', text: 'Recorded edits · not final diff' }))
+  assert.equal(view.find({ type: 'Button', text: /Non-zero exits.*1/ })?.props.tone, 'danger')
+  await view.press({ type: 'Button', text: /Non-zero exits.*1/ })
+  await view.press({ type: 'ListItem', text: /echo hello/ })
+  assert.ok(view.find({ type: 'CodeView', label: 'Command' }))
+  assert.ok(view.find({ type: 'Collapsible', label: 'Output (non-zero exit)' }))
+  await view.toggle({ type: 'Collapsible', label: 'Output (non-zero exit)' })
+  assert.ok(view.find({ type: 'CodeView', label: 'Command output' }))
+  await view.press({ type: 'Button', text: /Non-zero exits.*1/ })
+  await view.toggle({ type: 'Collapsible', label: 'Conversation · 1 turns' })
+  assert.ok(view.find({ type: 'Text', text: /a\.ts · b\.ts · \+1 files/ }))
+  assert.ok(view.find({ type: 'Text', text: '1 non-zero exit' }))
+  assert.ok(view.find({ type: 'Text', text: /requests · 0 tools · 3 files/ }))
+  await view.toggle({ type: 'Collapsible', label: 'Details' })
+  await view.toggle({ type: 'Collapsible', label: 'Activity · 1 command · 0 file changes · 1 non-zero exit' })
+  await view.press({ type: 'ListItem', text: /echo hello/ })
+  assert.ok(view.find({ type: 'CodeView', label: 'Command' }))
+  assert.equal(view.find({ type: 'CodeView', label: 'Command output' }), null)
+  assert.equal(host.callsOf('plugin.request').filter((call) => (call as { name?: string }).name === 'command.output').length, 1)
+  await view.toggle({ type: 'Collapsible', label: 'Output (non-zero exit)' })
+  assert.ok(view.find({ type: 'CodeView', label: 'Command output' }))
+  assert.ok(view.find({ type: 'Text', text: 'Output truncated; copying uses the available text.' }))
+  assert.deepEqual(view.errors, [])
+  assert.deepEqual(view.warnings, [])
+  await view.unmount()
+})
+
+
+
+test('Edge Case: a long conversation opens without exceeding layout limits', async () => {
+  const activity = { kind: 'command', text: 'echo hello', status: 'success', exitCode: 0, duration: 0.2, stats: null }
+  const history = Array.from({ length: 50 }, (_, index) => ({ id: `turn-${index}`, request: 'Hello', response: 'Done', llmRequests: 1, contextWindow: 1000, requests: [{ id: `request-${index}`, input: 80, cached: 30, output: 20 }], tools: [], files: [], fileStats: {}, skills: [], commands: [], activities: [], activityGroups: [{ name: 'exec', activities: Array.from({ length: 100 }, () => activity) }] }))
+  const host = mockHost({ results: { 'agents.list': { agents: [{ agent: 'codex', terminalId: null, sessionId: 'test-session', title: 'Long session', state: 'done', stateStartedAt: 0 }] } }, requests: { 'sessions.list': { sessions: [], truncated: false }, 'codex.metrics': { turns: 73, tokenUsage: { totalTokens: 100, inputTokens: 80, cachedTokens: 30, outputTokens: 20 }, historyTruncated: true, history } } })
+  const view = await mount(panel, { host })
+  await view.toggle({ type: 'Collapsible', text: /Long session/ })
+  await view.toggle({ type: 'Collapsible', label: 'Conversation · latest 50 of 73 turns' })
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+
+
+
+
+
+
+
+test('Positive Case: context thresholds use warning and danger tones', async () => {
+  for (const [input, expected] of [[74, 'neutral'], [75, 'warning'], [90, 'danger']] as const) {
+    const host = mockHost({ results: { 'agents.list': { agents: [{ agent: 'codex', terminalId: null, sessionId: 'session', title: 'Threshold test', state: 'working', stateStartedAt: 0 }] } }, requests: { 'sessions.list': { sessions: [], truncated: false }, 'codex.metrics': { turns: 0, tokenUsage: null, context: { input, capacity: 100 }, sessionActivity: { tools: [], skills: [], failedCommands: 0, failedActivities: [], models: [], llmRequests: 0, files: [], recordedEdits: {}, durationMs: null }, history: [], historyTruncated: false } } })
+    const view = await mount(panel, { host })
+    assert.equal(view.find({ type: 'Text', text: '● Working' })?.props.tone, 'accent')
+    await view.toggle({ type: 'Collapsible', text: /Threshold test/ })
+    assert.equal(view.find({ type: 'Text', text: `${input}.0%` })?.props.tone, expected)
+    assert.deepEqual(view.errors, [])
+    await view.unmount()
+  }
+})
+
+
+test('Positive Case: JSON output can be formatted, shown raw, and copied raw', async () => {
+  const raw = '{"id":9007199254740993,"text":"a  b"}'
+  const host = mockHost({ results: { 'agents.list': { agents: [{ agent: 'codex', terminalId: null, sessionId: 'session', title: 'JSON test', state: 'done', stateStartedAt: 0 }] } }, requests: {
+    'sessions.list': { sessions: [], truncated: false },
+    'command.output': { output: raw, truncated: false },
+    'text.copy': { copied: true },
+    'codex.metrics': { turns: 1, tokenUsage: null, context: null, sessionActivity: { tools: [], skills: [], failedCommands: 1, failedActivities: [{ kind: 'command', text: 'test', status: 'failed', exitCode: 1, duration: 1, itemId: 'exec-1', hasOutput: true }], models: [], llmRequests: 0, files: [], recordedEdits: {}, durationMs: null }, history: [], historyTruncated: false }
+  } })
+  const view = await mount(panel, { host })
+  await view.toggle({ type: 'Collapsible', text: /JSON test/ })
+  await view.press({ type: 'Button', text: /Non-zero exits/ })
+  await view.press({ type: 'ListItem', text: /test/ })
+  await view.toggle({ type: 'Collapsible', label: 'Output (non-zero exit)' })
+  const formatted = view.find({ type: 'CodeView', label: 'Command output' })
+  assert.equal(formatted?.props.code, '{\n  "id": 9007199254740993,\n  "text": "a  b"\n}')
+  assert.equal(formatted?.props.language, 'json')
+  await view.press({ type: 'IconButton', label: 'Copy raw output' })
+  assert.ok(host.callsOf('plugin.request').some((call) => (call as { name?: string; input?: { text?: string } }).name === 'text.copy' && (call as { input?: { text?: string } }).input?.text === raw))
+  await view.press({ type: 'Button', text: 'Show raw' })
+  assert.equal(view.find({ type: 'CodeView', label: 'Command output' })?.props.code, raw)
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})

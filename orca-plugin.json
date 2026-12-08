@@ -1,0 +1,37 @@
+{
+  "manifestVersion": 2,
+  "id": "session-insights",
+  "name": "Session Insights",
+  "publisher": "arifirdaus3",
+  "license": "MIT",
+  "version": "0.1.0",
+  "description": "Shows agent sessions in the focused workspace.",
+  "engines": {
+    "orca": ">=1.4.259"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "contributes": {
+    "panels": [
+      {
+        "id": "session-insights",
+        "title": "Session Insights",
+        "icon": "activity",
+        "entry": "src/panel.tsx",
+        "ui": "components"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "agent:read"
+    },
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "history:read"
+    }
+  ],
+  "main": "worker/main.mjs"
+}
