@@ -11,6 +11,7 @@ declare module 'orca' {
   interface PluginRequests {
     'remote.environments': { input: undefined; output: { id: string; name: string }[] }
     'remote.agents': { input: { environment: string }; output: { agents: RemoteAgent[]; truncated: boolean } }
+    'remote.metrics': { input: { environment: string; session: string }; output: Pick<CodexMetrics, 'tokenUsage' | 'context' | 'turns'> | null }
     'remote.read': { input: { environment: string; session: string }; output: { entries: RemoteEntry[]; limited: boolean } }
     'diagnostics.workspace': { input: { name: string }; output: { matches: number; agents: number | null } | null }
     'session.copy': { input: { sessionId: string }; output: { copied: boolean } }
@@ -25,6 +26,7 @@ const remoteEnvironments = atom<{ id: string; name: string }[]>([])
 const remoteEnvironment = atom('local')
 const remoteAgents = atom<RemoteAgent[]>([])
 const remoteWorkspace = atom('')
+const remoteMetrics = atom<{ session: string; value: Pick<CodexMetrics, 'tokenUsage' | 'context' | 'turns'> | null } | null>(null)
 const remoteConversation = atom<{ session: string; entries: RemoteEntry[]; limited: boolean } | null>(null)
 const remoteError = atom<string | null>(null)
 const remoteTruncated = atom(false)
@@ -164,10 +166,14 @@ async function readRemote(session: string): Promise<void> {
   const environment = read(remoteEnvironment)
   const current = ++remoteRequest
   set(remoteConversation, null)
+  set(remoteMetrics, null)
   set(remoteError, null)
+  const metricsPromise = plugin.request('remote.metrics', { environment, session }).catch(() => null)
   try {
     const result = await plugin.request('remote.read', { environment, session })
     if (current === remoteRequest) set(remoteConversation, { session, ...result })
+    const metrics = await metricsPromise
+    if (current === remoteRequest) set(remoteMetrics, { session, value: metrics })
   } catch (cause) {
     if (current === remoteRequest) set(remoteError, cause instanceof Error ? cause.message : 'Could not load conversation.')
   }
@@ -358,6 +364,7 @@ export default function Panel() {
   const remoteList = read(remoteAgents)
   const workspaces = [...new Map(remoteList.map((agent) => [agent.worktreeId, agent.workspace])).entries()]
   const conversation = read(remoteConversation)
+  const remoteUsage = read(remoteMetrics)
   return (
     <Stack gap="sm">
       <Row justify="between" align="center">
@@ -377,13 +384,13 @@ export default function Panel() {
           const statusTone = agent.state === 'working' ? 'accent' : agent.state === 'done' ? 'success' : agent.state === 'blocked' ? 'danger' : 'warning'
           return <Box border radius="md" padding="sm"><Stack gap="sm">
             <Row gap="xs" align="center"><Box grow minWidth={0}><Collapsible title={agent.title || agent.agent} description={agent.agent} open={expanded} onChange={(open) => { set(openSession, open ? agent.orcaSessionId : null); if (open) void readRemote(agent.orcaSessionId) }} /></Box><Text tone={statusTone} size="xs">{`● ${agent.state}`}</Text></Row>
-            {expanded ? <Stack gap="sm"><Text muted size="xs">Token and context metrics are unavailable for remote sessions.</Text>{conversation?.session === agent.orcaSessionId ? <Collapsible title={conversation.limited ? 'Conversation · latest entries' : 'Conversation'}>
+            {expanded ? <Stack gap="sm">{remoteUsage?.session === agent.orcaSessionId && remoteUsage.value ? <Box background="muted" radius="sm" padding="sm"><Stack gap="sm">{TokenSummary({ input: remoteUsage.value.tokenUsage?.inputTokens, cached: remoteUsage.value.tokenUsage?.cachedTokens, output: remoteUsage.value.tokenUsage?.outputTokens, total: remoteUsage.value.tokenUsage?.totalTokens })}<Grid columns={2} gap="sm"><Stack gap="none"><Text muted size="xs">Context · last request</Text><Text size="sm" weight="semibold">{remoteUsage.value.context ? `${(remoteUsage.value.context.input / remoteUsage.value.context.capacity * 100).toFixed(1)}%` : 'Not available'}</Text></Stack><Stack gap="none"><Text muted size="xs">Turns</Text><Text size="sm" weight="medium">{formatCount(remoteUsage.value.turns)}</Text></Stack></Grid></Stack></Box> : <Text muted size="xs">Token and context metrics unavailable. The remote computer needs the approved development plugin.</Text>}{conversation?.session === agent.orcaSessionId ? <Collapsible title={conversation.limited ? 'Conversation · latest entries' : 'Conversation'}>
               <Stack gap="sm">{remoteTurns(conversation.entries).map((turn, index) => {
                 const key = `${agent.orcaSessionId}:${index}`
                 return <Box border radius="md" padding="sm"><Stack gap="xs">
                   <Text size="sm" truncate>{`You · ${turn.request || 'Request unavailable'}`}</Text>
                   <Text size="sm" truncate>{`Agent · ${turn.response || 'Response unavailable'}`}</Text>
-                  <Text muted size="xs">{`${turn.tools} tools · Token and context usage unavailable`}</Text>
+                  <Text muted size="xs">{`${turn.tools} tools`}</Text>
                   <Collapsible title="Details" open={read(remoteDetail) === key} onChange={(open) => set(remoteDetail, open ? key : null)}>{read(remoteDetail) === key ? <Stack gap="sm"><Text size="xs" weight="semibold">You</Text><Markdown content={(turn.request || 'Request unavailable').slice(0, 12000)} /><Text size="xs" weight="semibold">Agent</Text><Markdown content={(turn.response || 'Response unavailable').slice(0, 12000)} /></Stack> : null}</Collapsible>
                 </Stack></Box>
               })}</Stack>

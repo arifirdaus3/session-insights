@@ -341,6 +341,28 @@ export default function activate(orca) {
       return { matches: 1, agents: result.agents.length }
     } catch { return { matches: 1, agents: null } }
   })
+  orca.panels.handle('metrics.byOrcaSession', async (input) => {
+    const session = remoteId(input?.session)
+    const root = process.env.ORCA_USER_DATA_PATH || (process.platform === 'darwin' ? join(homedir(), 'Library', 'Application Support', 'orca') : process.platform === 'win32' ? join(process.env.APPDATA || '', 'orca') : join(process.env.XDG_CONFIG_HOME || join(homedir(), '.config'), 'orca'))
+    const { DatabaseSync } = await import('node:sqlite')
+    const db = new DatabaseSync(join(root, 'agent-session-domain.db'), { readOnly: true })
+    try {
+      const row = db.prepare('SELECT record_json FROM agent_session_records WHERE session_id = ?').get(session)
+      if (!row || typeof row.record_json !== 'string') return null
+      const record = JSON.parse(row.record_json)
+      if (record.provider !== 'codex' || !Array.isArray(record.providerHandleChain)) return null
+      const handle = record.providerHandleChain.at(-1)?.handle
+      const providerId = handle?.nativeId || handle?.threadId || handle?.sessionId
+      const metrics = await codexMetrics(providerId)
+      return metrics ? { tokenUsage: metrics.tokenUsage, context: metrics.context, turns: metrics.turns } : null
+    } finally { db.close() }
+  })
+  orca.panels.handle('remote.metrics', async (input) => {
+    const environment = remoteId(input?.environment)
+    const session = remoteId(input?.session)
+    const result = await orcaCli(['plugin', 'dev', 'request', 'arifirdaus3.session-insights', 'metrics.byOrcaSession', '--environment', environment, '--data', JSON.stringify({ session })])
+    return result.result
+  })
   orca.panels.handle('remote.environments', async () => {
     const result = await orcaCli(['environment', 'list'])
     return result.environments.map(({ id, name }) => ({ id, name }))

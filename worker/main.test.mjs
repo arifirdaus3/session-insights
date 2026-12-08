@@ -63,3 +63,32 @@ test('remote handlers reject invalid identifiers before invoking the CLI', async
   await assert.rejects(() => handlers['remote.agents']({ environment: '--help' }), /Invalid remote identifier/)
   await assert.rejects(() => handlers['remote.read']({ environment: '11111111-1111-1111-1111-111111111111', session: '../bad' }), /Invalid remote identifier/)
 })
+
+test('remote metrics resolve the Orca session to the recorded Codex session', async () => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const root = await mkdtemp(join(tmpdir(), 'session-insights-metrics-'))
+  const previousData = process.env.ORCA_USER_DATA_PATH
+  const previousProfile = process.env.USERPROFILE
+  const orcaId = '11111111-1111-1111-1111-111111111111'
+  const codexId = '22222222-2222-2222-2222-222222222222'
+  try {
+    process.env.ORCA_USER_DATA_PATH = root
+    process.env.USERPROFILE = root
+    const db = new DatabaseSync(join(root, 'agent-session-domain.db'))
+    db.exec('CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, record_json TEXT NOT NULL)')
+    db.prepare('INSERT INTO agent_session_records VALUES (?, ?)').run(orcaId, JSON.stringify({ provider: 'codex', providerHandleChain: [{ handle: { threadId: codexId } }] }))
+    db.close()
+    const dir = join(root, '.codex', 'sessions')
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, `rollout-test-${codexId}.jsonl`), JSON.stringify({ type: 'event_msg', payload: { type: 'task_started', turn_id: 'one', model_context_window: 1000 } }) + '\n')
+    const handlers = {}
+    activate({ panels: { handle(name, fn) { handlers[name] = fn } } })
+    const result = await handlers['metrics.byOrcaSession']({ session: orcaId })
+    assert.equal(result.turns, 1)
+    assert.equal(await handlers['metrics.byOrcaSession']({ session: '33333333-3333-3333-3333-333333333333' }), null)
+  } finally {
+    if (previousData === undefined) delete process.env.ORCA_USER_DATA_PATH; else process.env.ORCA_USER_DATA_PATH = previousData
+    if (previousProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = previousProfile
+    await rm(root, { recursive: true, force: true })
+  }
+})

@@ -115,7 +115,8 @@ test('Positive Case: remote source displays selected workspace conversation', as
     'sessions.list': { sessions: [], truncated: false },
     'remote.environments': [{ id: '11111111-1111-1111-1111-111111111111', name: 'PC' }],
     'remote.agents': { agents: [{ orcaSessionId: '22222222-2222-2222-2222-222222222222', workspace: 'Project', worktreeId: 'workspace-1', title: 'Remote session', state: 'done', agent: 'codex' }], truncated: false },
-    'remote.read': { entries: [{ kind: 'message', role: 'user', text: 'Remote hello' }], limited: true }
+    'remote.read': { entries: [{ kind: 'message', role: 'user', text: 'Remote hello' }], limited: true },
+    'remote.metrics': { tokenUsage: { totalTokens: 100, inputTokens: 80, cachedTokens: 30, outputTokens: 20 }, context: { input: 80, capacity: 1000 }, turns: 1 }
   } })
   const view = await mount(panel, { host })
   await view.select({ type: 'Select', label: 'Source' }, '11111111-1111-1111-1111-111111111111')
@@ -125,7 +126,7 @@ test('Positive Case: remote source displays selected workspace conversation', as
   assert.ok(view.find({ type: 'Text', text: /Remote hello/ }))
   await view.toggle({ type: 'Collapsible', label: 'Details' })
   assert.ok(view.find({ type: 'Markdown' }))
-  assert.ok(view.find({ type: 'Text', text: /Token and context metrics are unavailable/ }))
+  assert.ok(view.find({ type: 'Text', text: '8.0%' }))
   assert.deepEqual(view.errors, [])
   await view.unmount()
 })
