@@ -3,8 +3,8 @@ import { atom, Badge, Box, Button, Callout, CodeView, Collapsible, EmptyState, G
 type RemoteAgent = { orcaSessionId: string; workspace: string; worktreeId: string; title: string | null; state: string; agent: string }
 type RemoteEntry = { kind: string; role?: string; text?: string; name?: string; state?: string }
 type Agent = { terminalId: string | null; title: string | null; agent: string | null; state: string; stateStartedAt: number; sessionId?: string | null; task?: { title: string } | null }
-type Activity = { kind: 'file' | 'command'; text: string; status: 'success' | 'failed' | 'unknown'; exitCode: number | null; duration: number | null; itemId?: string | null; hasOutput?: boolean; truncated?: boolean; stats?: { added: number; removed: number } | null }
-type Turn = { id: string; startedAt: number | null; request: string; response: string; llmRequests: number; contextWindow: number | null; requests: { id: string; model: string | null; input: number | null; cached: number | null; output: number | null; total: number | null }[]; tools: { name: string; kind: string; summary: string; input: string; inputKind: string; status: 'success' | 'failed' | 'unknown'; exitCode: number | null }[]; activities: Activity[]; activityGroups: { name: string; activities: Activity[] }[]; files: string[]; fileStats: Record<string, { added: number; removed: number }>; skills: string[]; commands: { command: string; status: 'success' | 'failed' | 'unknown'; exitCode: number | null }[] }
+type Activity = { kind: 'file' | 'command' | 'tool'; name?: string; text: string; status: 'success' | 'failed' | 'unknown'; exitCode: number | null; duration: number | null; itemId?: string | null; hasOutput?: boolean; truncated?: boolean; stats?: { added: number; removed: number } | null }
+type Turn = { id: string; startedAt: number | null; request: string; response: string; llmRequests: number; contextWindow: number | null; requests: { id: string; model: string | null; input: number | null; cached: number | null; output: number | null; total: number | null }[]; tools: { name: string; kind: string; summary: string; input: string; inputKind: string; status: 'success' | 'failed' | 'unknown'; exitCode: number | null }[]; activities: Activity[]; activityGroups: { name: string; activities: Activity[] }[]; files: string[]; fileStats: Record<string, { added: number; removed: number }>; skills: string[] }
 type CodexMetrics = { turns: number; tokenUsage: { totalTokens: number; inputTokens: number; cachedTokens: number; outputTokens: number } | null; sessionActivity: { tools: { name: string; count: number }[]; skills: string[]; failedCommands: number; failedActivities: Activity[]; models: string[]; llmRequests: number; files: string[]; recordedEdits: Record<string, { added: number; removed: number }>; durationMs: number | null }; context: { input: number; capacity: number } | null; history: Turn[]; historyTruncated: boolean }
 type SessionData = { metadata: Session | null; providerId: string | null; metrics: CodexMetrics | null; partialTurns: Turn[] | null; partialTruncated: boolean }
 type Session = { sessionId: string; agent: string; title: string; workspaceId: string | null; hostId: string; branch: string | null; createdAt: number | null; updatedAt: number; messageCount: number; totalTokens: number; running: boolean }
@@ -56,6 +56,7 @@ const openFailed = atom<string | null>(null)
 const supportedAgents = new Set(['codex', 'opencode2', 'opencode'])
 let feedbackTimer: ReturnType<typeof setTimeout> | undefined
 let copyTimer: ReturnType<typeof setTimeout> | undefined
+let textCopyTimer: ReturnType<typeof setTimeout> | undefined
 let requestId = 0
 
 async function refresh(): Promise<void> {
@@ -169,7 +170,7 @@ export function setup(ctx: PanelContext): void {
   )
   void refresh()
   void loadEnvironments()
-  ctx.signal.addEventListener('abort', () => { requestId++; if (feedbackTimer) clearTimeout(feedbackTimer); if (copyTimer) clearTimeout(copyTimer) }, { once: true })
+  ctx.signal.addEventListener('abort', () => { requestId++; if (feedbackTimer) clearTimeout(feedbackTimer); if (copyTimer) clearTimeout(copyTimer); if (textCopyTimer) clearTimeout(textCopyTimer) }, { once: true })
 }
 
 async function copySession(sessionId: string): Promise<void> {
@@ -213,12 +214,17 @@ async function selectCommand(key: string, activity: Activity, sessionId: string 
     if (read(selectedActivity)?.key === key) set(commandDetail, { key, loading: false, command: null, truncated: false, error: cause instanceof Error ? cause.message : 'Unable to load command.' })
   }
 }
-async function copyRawText(key: string, value: string, kind: 'command' | 'output'): Promise<void> {
+async function copyActivityText(key: string, value: string, kind: 'command' | 'output'): Promise<void> {
+  const statusKey = `${key}:${kind}`
+  if (textCopyTimer) clearTimeout(textCopyTimer)
   try {
     await plugin.request('text.copy', { text: value })
-    if (read(selectedActivity)?.key === key) set(textCopyStatus, { key: `${key}:${kind}`, message: 'Copied', error: false })
+    if (read(selectedActivity)?.key === key) {
+      set(textCopyStatus, { key: statusKey, message: 'Copied', error: false })
+      textCopyTimer = setTimeout(() => { if (read(textCopyStatus)?.key === statusKey) set(textCopyStatus, null) }, 1600)
+    }
   } catch (cause) {
-    if (read(selectedActivity)?.key === key) set(textCopyStatus, { key: `${key}:${kind}`, message: cause instanceof Error ? cause.message : 'Copy failed.', error: true })
+    if (read(selectedActivity)?.key === key) set(textCopyStatus, { key: statusKey, message: cause instanceof Error ? cause.message : 'Copy failed.', error: true })
   }
 }
 function formatJsonOutput(value: string, truncated: boolean): string | null {
@@ -298,6 +304,11 @@ function ChangedFileRows({ files, stats }: { files: string[]; stats?: Record<str
   })}</List>
 }
 
+function CopyIconButton({ copied, label, disabled, onPress }: { copied: boolean; label: string; disabled?: boolean; onPress: () => void }) {
+  const text = copied ? 'Copied' : label
+  return <IconButton icon={copied ? 'check' : 'copy'} label={text} tooltip={text} variant="ghost" size="xs" disabled={disabled} onPress={onPress} />
+}
+
 function CommandEntry({ activity, entryKey, sessionId }: { activity: Activity; entryKey: string; sessionId: string | null }) {
   const selected = read(selectedActivity)?.key === entryKey
   const detail = read(commandDetail)?.key === entryKey ? read(commandDetail) : null
@@ -314,16 +325,25 @@ function CommandEntry({ activity, entryKey, sessionId }: { activity: Activity; e
       <Row gap="sm" align="center"><Box grow minWidth={0}><Text size="xs" truncate>{activity.text.replace(/\s+/g, ' ')}</Text></Box><Box shrink={false}><Row gap="xs"><Text tone={activity.exitCode != null && activity.exitCode !== 0 ? 'danger' : 'neutral'} size="xs">{status}</Text>{duration ? <Text muted size="xs">{duration}</Text> : null}</Row></Box></Row>
     </ListItem></List>
     {selected ? <Stack gap="xs">
-      <Row justify="end" align="center"><IconButton icon="copy" label="Copy raw command" tooltip="Copy raw command" variant="ghost" size="xs" disabled={detail?.loading || !command || command.length > 32000 || command.includes('\0')} onPress={() => copyRawText(entryKey, command, 'command')} /></Row>
-      {detail?.loading ? <Spinner label="Loading command" /> : <CodeView code={command} label="Command" wrap maxHeight="sm" />}
-      {copyStatus?.key === `${entryKey}:command` ? <Text tone={copyStatus.error ? 'danger' : 'neutral'} size="xs">{copyStatus.message}</Text> : null}
+      <Row justify="between" align="center" gap="xs">
+        <Text muted size="xs" weight="semibold">Command</Text>
+        <CopyIconButton copied={copyStatus?.key === `${entryKey}:command` && !copyStatus.error} label="Copy command" disabled={detail?.loading || !command || command.length > 32000 || command.includes('\0')} onPress={() => void copyActivityText(entryKey, command, 'command')} />
+      </Row>
+      {detail?.loading ? <Spinner label="Loading command" /> : <CodeView code={command} wrap maxHeight="sm" />}
+      {copyStatus?.key === `${entryKey}:command` && copyStatus.error ? <Text tone="danger" size="xs">{copyStatus.message}</Text> : null}
       {detail?.error ? <Text tone="danger" size="xs">{detail.error}</Text> : null}
       {(detail?.truncated || (activity.truncated && !detail?.command)) && !detail?.loading ? <Text muted size="xs">Command preview truncated.</Text> : null}
       {activity.hasOutput && activity.itemId && sessionId ? <Collapsible title={activity.status === 'failed' ? 'Output (non-zero exit)' : 'Output'} open={read(openOutput) === entryKey} onChange={(open) => { set(openOutput, open ? entryKey : null); if (open && !output?.loading && !output?.output) void loadCommandOutput(selection) }}>
         <Stack gap="xs">{output?.loading ? <Spinner label="Loading output" /> : output?.error ? <Text tone="danger" size="xs">{output.error}</Text> : output?.output ? <Stack gap="xs">
-          <Row justify="end" align="center" gap="xs">{formatted ? <Button variant="ghost" size="xs" onPress={() => set(rawOutput, showRaw ? null : entryKey)}>{showRaw ? 'Format JSON' : 'Show raw'}</Button> : null}<IconButton icon="copy" label="Copy raw output" tooltip="Copy raw output" variant="ghost" size="xs" disabled={output.output.includes('\0')} onPress={() => copyRawText(entryKey, output.output || '', 'output')} /></Row>
-          <CodeView code={formatted && !showRaw ? formatted : output.output} language={formatted && !showRaw ? 'json' : undefined} label="Command output" wrap maxHeight="sm" />
-          {copyStatus?.key === `${entryKey}:output` ? <Text tone={copyStatus.error ? 'danger' : 'neutral'} size="xs">{copyStatus.message}</Text> : null}
+          <Row justify="between" align="center" gap="xs">
+            <Text muted size="xs" weight="semibold">Command output</Text>
+            <Row gap="xs" align="center">
+              {formatted ? <Button variant="ghost" size="xs" onPress={() => set(rawOutput, showRaw ? null : entryKey)}>{showRaw ? 'Format JSON' : 'Show raw'}</Button> : null}
+              <CopyIconButton copied={copyStatus?.key === `${entryKey}:output` && !copyStatus.error} label="Copy output" disabled={output.output.includes('\0')} onPress={() => void copyActivityText(entryKey, formatted && !showRaw ? formatted : output.output || '', 'output')} />
+            </Row>
+          </Row>
+          <CodeView code={formatted && !showRaw ? formatted : output.output} language={formatted && !showRaw ? 'json' : undefined} wrap maxHeight="sm" />
+          {copyStatus?.key === `${entryKey}:output` && copyStatus.error ? <Text tone="danger" size="xs">{copyStatus.message}</Text> : null}
         </Stack> : <Text muted size="xs">Output unavailable.</Text>}{output?.truncated ? <Text muted size="xs">Output truncated; copying uses the available text.</Text> : null}</Stack>
       </Collapsible> : <Text muted size="xs">Output unavailable.</Text>}
     </Stack> : null}
@@ -333,9 +353,9 @@ function CommandEntry({ activity, entryKey, sessionId }: { activity: Activity; e
 function remoteTurns(entries: RemoteEntry[]): Turn[] {
   const turns: Turn[] = []
   for (const entry of entries) {
-    if (entry.kind === 'message' && entry.role === 'user' && entry.text) turns.push({ id: `partial-${turns.length}`, startedAt: null, request: entry.text, response: '', llmRequests: 0, contextWindow: null, requests: [], tools: [], activities: [], activityGroups: [], files: [], fileStats: {}, skills: [], commands: [] })
+    if (entry.kind === 'message' && entry.role === 'user' && entry.text) turns.push({ id: `partial-${turns.length}`, startedAt: null, request: entry.text, response: '', llmRequests: 0, contextWindow: null, requests: [], tools: [], activities: [], activityGroups: [], files: [], fileStats: {}, skills: [] })
     else if (entry.kind === 'message' && entry.role === 'assistant' && entry.text) {
-      if (!turns.length) turns.push({ id: 'partial-0', startedAt: null, request: '', response: '', llmRequests: 0, contextWindow: null, requests: [], tools: [], activities: [], activityGroups: [], files: [], fileStats: {}, skills: [], commands: [] })
+      if (!turns.length) turns.push({ id: 'partial-0', startedAt: null, request: '', response: '', llmRequests: 0, contextWindow: null, requests: [], tools: [], activities: [], activityGroups: [], files: [], fileStats: {}, skills: [] })
       const turn = turns[turns.length - 1]
       turn.response = [turn.response, entry.text].filter(Boolean).join('\n\n')
     }
@@ -473,6 +493,7 @@ export default function Panel() {
                       const allActivities = activityGroups.flatMap((group) => group.activities)
                       const totalCommands = allActivities.filter((activity) => activity.kind === 'command').length
                       const totalFiles = allActivities.filter((activity) => activity.kind === 'file').length
+                      const totalTools = allActivities.filter((activity) => activity.kind === 'tool').length
                       const failedCommands = allActivities.filter((activity) => activity.kind === 'command' && activity.status === 'failed').length
                       const fileNames = turn.files.slice(0, 2).map((path) => path.split(/[\\/]/).pop() || path)
                       const extraFiles = turn.files.length - fileNames.length
@@ -517,17 +538,27 @@ export default function Panel() {
                               </Stack>
                             </Stack>
                           </Box>
-                          {activityGroups.length ? <Collapsible title={`Activity · ${totalCommands} ${totalCommands === 1 ? 'command' : 'commands'} · ${totalFiles} file ${totalFiles === 1 ? 'change' : 'changes'}${failedCommands ? ` · ${failedCommands} non-zero ${failedCommands === 1 ? 'exit' : 'exits'}` : ''}`}>
+                          {activityGroups.length ? <Collapsible title={`Activity · ${[
+                            `${totalCommands} ${totalCommands === 1 ? 'command' : 'commands'}`,
+                            `${totalFiles} file ${totalFiles === 1 ? 'change' : 'changes'}`,
+                            totalTools ? `${totalTools} other tool ${totalTools === 1 ? 'call' : 'calls'}` : '',
+                            failedCommands ? `${failedCommands} non-zero ${failedCommands === 1 ? 'exit' : 'exits'}` : ''
+                          ].filter(Boolean).join(' · ')}`}>
                             <Stack gap="sm">{activityGroups.map((group, groupIndex) => {
                               const files = group.activities.filter((activity) => activity.kind === 'file').length
                               const commands = group.activities.filter((activity) => activity.kind === 'command').length
+                              const tools = group.activities.filter((activity) => activity.kind === 'tool').length
                               const failed = group.activities.filter((activity) => activity.kind === 'command' && activity.status === 'failed').length
-                              const summary = [commands ? `${commands} ${commands === 1 ? 'command' : 'commands'}` : '', files ? `${files} file ${files === 1 ? 'change' : 'changes'}` : ''].filter(Boolean).join(' · ')
+                              const summary = [commands ? `${commands} ${commands === 1 ? 'command' : 'commands'}` : '', files ? `${files} file ${files === 1 ? 'change' : 'changes'}` : '', tools ? `${tools} other tool ${tools === 1 ? 'call' : 'calls'}` : ''].filter(Boolean).join(' · ')
                               return <Stack gap="xs">
                                 <Row gap="xs" wrap><Text muted size="xs" weight="medium">{group.name}{summary ? ` · ${summary}` : ' · No recorded activity'}</Text>{failed ? <Text tone="danger" size="xs">{failed} non-zero {failed === 1 ? 'exit' : 'exits'}</Text> : null}</Row>
                                 <Stack gap="xs">{group.activities.map((activity, activityIndex) => {
                                   const key = `${turn.id}:${groupIndex}:${activityIndex}`
                                   if (activity.kind === 'command') return CommandEntry({ activity, entryKey: key, sessionId: agent.sessionId || null })
+                                  if (activity.kind === 'tool') {
+                                    const status = activity.status === 'failed' ? ' · failed' : activity.status === 'unknown' ? ' · unknown' : ''
+                                    return <List label="Tool calls"><ListItem icon="agent" title={activity.text || activity.name || 'Tool call'} description={activity.text ? `${activity.name ?? 'Tool'}${status}` : undefined} /></List>
+                                  }
                                   const name = activity.text.split(/[\\/]/).pop() || activity.text
                                   return <Stack gap="xs"><List label="File changes"><ListItem icon="file-text" title={`Edited ${name}`} description={activity.stats ? `+${activity.stats.added} −${activity.stats.removed}` : undefined} onPress={() => set(selectedActivity, read(selectedActivity)?.key === key ? null : { key, activity, sessionId: agent.sessionId || null })} /></List>{read(selectedActivity)?.key === key ? <CodeView code={activity.text} label="File path" wrap maxHeight="sm" /> : null}</Stack>
                                 })}</Stack>
@@ -548,14 +579,6 @@ export default function Panel() {
                               <Text muted size="xs">Line counts are summed from recorded patches and may not reflect the final diff.</Text>
                             </Stack>
                           </Collapsible> : <Text muted size="xs">Changed files · 0</Text>}
-                          {turn.commands.length ? <Collapsible title={`Commands · ${turn.commands.length}`}>
-                            <Stack gap="sm">
-                              {turn.commands.map((command) => <Stack gap="xs">
-                                <Text size="xs" tone={command.status === 'failed' ? 'danger' : 'neutral'}>{command.status === 'failed' ? `Non-zero exit · ${command.exitCode}` : command.status === 'success' ? 'Succeeded' : 'Status unknown'}</Text>
-                                <CodeView code={command.command} label="Command" wrap maxHeight="sm" />
-                              </Stack>)}
-                            </Stack>
-                          </Collapsible> : null}
                         </Stack>
                         ) : null}
                         </Collapsible>

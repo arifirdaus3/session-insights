@@ -8,7 +8,7 @@ test('Negative Case: failed command shows output only after it is expanded', asy
     'sessions.list': { sessions: [], truncated: false },
     'command.output': { output: 'error details\nsecond line', truncated: true },
     'command.detail': { command: 'echo hello\nexit 1', truncated: false },
-    'session.metrics': { turns: 1, sessionActivity: { tools: [{ name: 'exec', count: 4 }], skills: ['ui', 'typescript'], failedCommands: 1, failedActivities: [{ kind: 'command', text: 'echo hello', truncated: true, status: 'failed', exitCode: 1, duration: 0.2, itemId: 'exec-1', hasOutput: true }], models: ['example-model'], llmRequests: 51, files: ['src/old.ts'], recordedEdits: { 'src/old.ts': { added: 2, removed: 1 } }, durationMs: 7200000 }, context: { input: 80, capacity: 1000 }, tokenUsage: { totalTokens: 100, inputTokens: 80, cachedTokens: 30, outputTokens: 20 }, historyTruncated: false, history: [{ id: 'turn-1', startedAt: 1796650000000, request: 'Hello', response: 'Done', llmRequests: 1, contextWindow: 1000, requests: [{ id: 'request-1', input: 80, cached: 30, output: 20 }], tools: [], files: ['src/a.ts', 'src/b.ts', 'src/c.ts'], fileStats: {}, skills: [], commands: [], activities: [], activityGroups: [{ name: 'exec', activities: [{ kind: 'command', text: 'echo hello\nexit 1', status: 'failed', exitCode: 1, duration: 0.2, itemId: 'exec-1', hasOutput: true, stats: null }] }] }] }
+    'session.metrics': { turns: 1, sessionActivity: { tools: [{ name: 'exec', count: 4 }], skills: ['ui', 'typescript'], failedCommands: 1, failedActivities: [{ kind: 'command', text: 'echo hello', truncated: true, status: 'failed', exitCode: 1, duration: 0.2, itemId: 'exec-1', hasOutput: true }], models: ['example-model'], llmRequests: 51, files: ['src/old.ts'], recordedEdits: { 'src/old.ts': { added: 2, removed: 1 } }, durationMs: 7200000 }, context: { input: 80, capacity: 1000 }, tokenUsage: { totalTokens: 100, inputTokens: 80, cachedTokens: 30, outputTokens: 20 }, historyTruncated: false, history: [{ id: 'turn-1', startedAt: 1796650000000, request: 'Hello', response: 'Done', llmRequests: 1, contextWindow: 1000, requests: [{ id: 'request-1', input: 80, cached: 30, output: 20 }], tools: [], files: ['src/a.ts', 'src/b.ts', 'src/c.ts'], fileStats: {}, skills: [], activities: [], activityGroups: [{ name: 'exec', activities: [{ kind: 'command', text: 'echo hello\nexit 1', status: 'failed', exitCode: 1, duration: 0.2, itemId: 'exec-1', hasOutput: true, stats: null }] }] }] }
   } })
   const view = await mount(panel, { host })
 
@@ -30,10 +30,10 @@ test('Negative Case: failed command shows output only after it is expanded', asy
   assert.equal(view.find({ type: 'Button', text: /Non-zero exits.*1/ })?.props.tone, 'danger')
   await view.press({ type: 'Button', text: /Non-zero exits.*1/ })
   await view.press({ type: 'ListItem', text: /echo hello/ })
-  assert.ok(view.find({ type: 'CodeView', label: 'Command' }))
+  assert.ok(view.find({ type: 'CodeView', text: /echo hello/ }))
   assert.ok(view.find({ type: 'Collapsible', label: 'Output (non-zero exit)' }))
   await view.toggle({ type: 'Collapsible', label: 'Output (non-zero exit)' })
-  assert.ok(view.find({ type: 'CodeView', label: 'Command output' }))
+  assert.ok(view.find({ type: 'CodeView', text: /error details/ }))
   await view.press({ type: 'Button', text: /Non-zero exits.*1/ })
   await view.toggle({ type: 'Collapsible', label: 'Conversation · 1 turns' })
   assert.ok(view.find({ type: 'Text', text: /a\.ts · b\.ts · \+1 files/ }))
@@ -41,12 +41,13 @@ test('Negative Case: failed command shows output only after it is expanded', asy
   assert.ok(view.find({ type: 'Text', text: /requests · 0 tools · 3 files/ }))
   await view.toggle({ type: 'Collapsible', label: 'Details' })
   await view.toggle({ type: 'Collapsible', label: 'Activity · 1 command · 0 file changes · 1 non-zero exit' })
+  assert.equal(view.find({ type: 'Collapsible', label: /Commands ·/ }), null)
   await view.press({ type: 'ListItem', text: /echo hello/ })
-  assert.ok(view.find({ type: 'CodeView', label: 'Command' }))
-  assert.equal(view.find({ type: 'CodeView', label: 'Command output' }), null)
+  assert.ok(view.find({ type: 'CodeView', text: /echo hello/ }))
+  assert.equal(view.find({ type: 'CodeView', text: /error details/ }), null)
   assert.equal(host.callsOf('plugin.request').filter((call) => (call as { name?: string }).name === 'command.output').length, 1)
   await view.toggle({ type: 'Collapsible', label: 'Output (non-zero exit)' })
-  assert.ok(view.find({ type: 'CodeView', label: 'Command output' }))
+  assert.ok(view.find({ type: 'CodeView', text: /error details/ }))
   assert.ok(view.find({ type: 'Text', text: 'Output truncated; copying uses the available text.' }))
   assert.deepEqual(view.errors, [])
   assert.deepEqual(view.warnings, [])
@@ -57,7 +58,7 @@ test('Negative Case: failed command shows output only after it is expanded', asy
 
 test('Edge Case: a long conversation opens without exceeding layout limits', async () => {
   const activity = { kind: 'command', text: 'echo hello', status: 'success', exitCode: 0, duration: 0.2, stats: null }
-  const history = Array.from({ length: 50 }, (_, index) => ({ id: `turn-${index}`, request: 'Hello', response: 'Done', llmRequests: 1, contextWindow: 1000, requests: [{ id: `request-${index}`, input: 80, cached: 30, output: 20 }], tools: [], files: [], fileStats: {}, skills: [], commands: [], activities: [], activityGroups: [{ name: 'exec', activities: Array.from({ length: 100 }, () => activity) }] }))
+  const history = Array.from({ length: 50 }, (_, index) => ({ id: `turn-${index}`, request: 'Hello', response: 'Done', llmRequests: 1, contextWindow: 1000, requests: [{ id: `request-${index}`, input: 80, cached: 30, output: 20 }], tools: [], files: [], fileStats: {}, skills: [], activities: [], activityGroups: [{ name: 'exec', activities: Array.from({ length: 100 }, () => activity) }] }))
   const host = mockHost({ results: { 'agents.list': { agents: [{ agent: 'codex', terminalId: null, sessionId: 'test-session', title: 'Long session', state: 'done', stateStartedAt: 0 }] } }, requests: { 'sessions.list': { sessions: [], truncated: false }, 'session.metrics': { turns: 73, tokenUsage: { totalTokens: 100, inputTokens: 80, cachedTokens: 30, outputTokens: 20 }, historyTruncated: true, history } } })
   const view = await mount(panel, { host })
   await view.toggle({ type: 'Collapsible', text: /Long session/ })
@@ -86,8 +87,9 @@ test('Positive Case: context thresholds use warning and danger tones', async () 
 })
 
 
-test('Positive Case: JSON output can be formatted, shown raw, and copied raw', async () => {
+test('Positive Case: output copy follows the visible formatted or raw text', async () => {
   const raw = '{"id":9007199254740993,"text":"a  b"}'
+  const formattedText = '{\n  "id": 9007199254740993,\n  "text": "a  b"\n}'
   const host = mockHost({ results: { 'agents.list': { agents: [{ agent: 'codex', terminalId: null, sessionId: 'session', title: 'JSON test', state: 'done', stateStartedAt: 0 }] } }, requests: {
     'sessions.list': { sessions: [], truncated: false },
     'command.output': { output: raw, truncated: false },
@@ -99,13 +101,17 @@ test('Positive Case: JSON output can be formatted, shown raw, and copied raw', a
   await view.press({ type: 'Button', text: /Non-zero exits/ })
   await view.press({ type: 'ListItem', text: /test/ })
   await view.toggle({ type: 'Collapsible', label: 'Output (non-zero exit)' })
-  const formatted = view.find({ type: 'CodeView', label: 'Command output' })
-  assert.equal(formatted?.props.code, '{\n  "id": 9007199254740993,\n  "text": "a  b"\n}')
+  const formatted = view.find({ type: 'CodeView', text: /9007199254740993/ })
+  assert.equal(formatted?.props.code, formattedText)
   assert.equal(formatted?.props.language, 'json')
-  await view.press({ type: 'IconButton', label: 'Copy raw output' })
-  assert.ok(host.callsOf('plugin.request').some((call) => (call as { name?: string; input?: { text?: string } }).name === 'text.copy' && (call as { input?: { text?: string } }).input?.text === raw))
+  const copyCalls = () => host.callsOf('plugin.request').filter((call) => (call as { name?: string }).name === 'text.copy').map((call) => (call as { input?: { text?: string } }).input?.text)
+  await view.press({ type: 'IconButton', label: 'Copy output' })
+  assert.deepEqual(copyCalls(), [formattedText])
+  assert.ok(view.find({ type: 'IconButton', label: 'Copied' }))
   await view.press({ type: 'Button', text: 'Show raw' })
-  assert.equal(view.find({ type: 'CodeView', label: 'Command output' })?.props.code, raw)
+  assert.equal(view.find({ type: 'CodeView', text: /9007199254740993/ })?.props.code, raw)
+  await view.press({ type: 'IconButton', label: 'Copied' })
+  assert.deepEqual(copyCalls(), [formattedText, raw])
   assert.deepEqual(view.errors, [])
   await view.unmount()
 })
@@ -116,7 +122,7 @@ test('Positive Case: remote source displays selected workspace conversation', as
     'remote.environments': [{ id: '11111111-1111-1111-1111-111111111111', name: 'PC' }],
     'remote.agents': { agents: [{ orcaSessionId: '22222222-2222-2222-2222-222222222222', workspace: 'Project', worktreeId: 'workspace-1', title: 'Remote session', state: 'done', agent: 'codex' }], truncated: false },
     'remote.read': { entries: [{ kind: 'message', role: 'user', text: 'Remote hello' }], limited: true },
-    'remote.metrics': { providerId: 'codex-provider-id', metadata: { sessionId: 'codex-provider-id', agent: 'codex', branch: 'feature-branch', createdAt: 1796650000000, updatedAt: 1796650000000, messageCount: 8, totalTokens: 100 }, metrics: { tokenUsage: { totalTokens: 100, inputTokens: 80, cachedTokens: 30, outputTokens: 20 }, context: { input: 80, capacity: 1000 }, turns: 1, historyTruncated: false, history: [{ id: 'remote-turn', request: 'Remote hello', response: 'Done', requests: [], tools: [], files: [], fileStats: {}, skills: [], commands: [], activities: [], activityGroups: [], llmRequests: 0 }] } }
+    'remote.metrics': { providerId: 'codex-provider-id', metadata: { sessionId: 'codex-provider-id', agent: 'codex', branch: 'feature-branch', createdAt: 1796650000000, updatedAt: 1796650000000, messageCount: 8, totalTokens: 100 }, metrics: { tokenUsage: { totalTokens: 100, inputTokens: 80, cachedTokens: 30, outputTokens: 20 }, context: { input: 80, capacity: 1000 }, turns: 1, historyTruncated: false, history: [{ id: 'remote-turn', request: 'Remote hello', response: 'Done', requests: [], tools: [], files: [], fileStats: {}, skills: [], activities: [], activityGroups: [], llmRequests: 0 }] } }
   } })
   const view = await mount(panel, { host })
   await view.select({ type: 'Select', label: 'Source' }, '11111111-1111-1111-1111-111111111111')
@@ -175,6 +181,22 @@ test('Positive Case: opencode2 sessions use the shared metrics request', async (
   await view.toggle({ type: 'Collapsible', text: /OpenCode session/ })
   const request = host.callsOf('plugin.request').find((call) => (call as { name?: string }).name === 'session.metrics')
   assert.equal((request as { input?: { agent?: string } } | undefined)?.input?.agent, 'opencode2')
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('Positive Case: tool activities and empty groups both stay in the timeline', async () => {
+  const host = mockHost({ results: { 'agents.list': { agents: [{ agent: 'opencode2', terminalId: null, sessionId: 'ses_skill', title: 'Skill session', state: 'done', stateStartedAt: 0 }] } }, requests: {
+    'sessions.list': { sessions: [], truncated: false },
+    'session.metrics': { turns: 1, tokenUsage: null, context: null, sessionActivity: { tools: [{ name: 'exec', count: 1 }, { name: 'skill', count: 1 }], skills: ['git-commit-message'], failedCommands: 0, failedActivities: [], models: [], llmRequests: 2, files: [], recordedEdits: {}, durationMs: null }, historyTruncated: false, history: [{ id: 'turn-skill', startedAt: 1, request: 'Commit', response: 'Done', llmRequests: 2, contextWindow: null, requests: [], tools: [{ name: 'exec', kind: 'tool', summary: '', input: '', inputKind: 'Tool input', status: 'success', exitCode: null }, { name: 'skill', kind: 'skill', summary: '', input: 'git-commit-message', inputKind: 'Tool input', status: 'success', exitCode: null }], activities: [], activityGroups: [{ name: 'exec', activities: [{ kind: 'tool', name: 'view_image', text: 'C:/project/contact.jpg', status: 'success', exitCode: null, duration: null, itemId: 'img-1', hasOutput: false, stats: null }] }, { name: 'skill', activities: [] }], files: [], fileStats: {}, skills: ['git-commit-message'] }] }
+  } })
+  const view = await mount(panel, { host })
+  await view.toggle({ type: 'Collapsible', text: /Skill session/ })
+  await view.toggle({ type: 'Collapsible', label: 'Conversation · 1 turns' })
+  await view.toggle({ type: 'Collapsible', label: 'Details' })
+  await view.toggle({ type: 'Collapsible', label: 'Activity · 0 commands · 0 file changes · 1 other tool call' })
+  assert.ok(view.find({ type: 'ListItem', text: /C:\/project\/contact\.jpg/ }))
+  assert.ok(view.find({ type: 'Text', text: 'skill · No recorded activity' }))
   assert.deepEqual(view.errors, [])
   await view.unmount()
 })

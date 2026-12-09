@@ -53,6 +53,18 @@ function patchLineStats(patch) {
   }
   return { added, removed }
 }
+function toolTarget(name, input) {
+  if (!input || typeof input !== 'object') return ''
+  if (name === 'skill' && typeof input.id === 'string') return oneLine(input.id)
+  if ((name === 'read' || name === 'write' || name === 'edit') && typeof input.path === 'string') return oneLine(input.path)
+  if (name === 'grep') return oneLine([typeof input.pattern === 'string' ? input.pattern : '', typeof input.path === 'string' ? input.path : ''].filter(Boolean).join(' · '))
+  if ((name === 'glob' || name === 'list') && typeof input.pattern === 'string') return oneLine(input.pattern)
+  if (name === 'webfetch' && typeof input.url === 'string') return oneLine(input.url)
+  if (typeof input.command === 'string') return oneLine(input.command)
+  if (typeof input.code === 'string') return oneLine(input.code)
+  if (typeof input.query === 'string') return oneLine(input.query)
+  return oneLine(JSON.stringify(input))
+}
 
 function openCodeDbCandidates() {
   const home = homedir()
@@ -135,6 +147,35 @@ async function codexMetrics(id, outputId = null, commandOnly = false) {
     let currentTurn = null
     let lastActivityAt = null
     const textOf = (content) => Array.isArray(content) ? content.map((part) => typeof part?.text === 'string' ? part.text : '').filter(Boolean).join(' ') : typeof content === 'string' ? content : ''
+    const addToolActivity = (turn, activity) => {
+      if (!turn) return
+      const group = turn.activityGroups.at(-1)
+      if (!group) {
+        turn.activityGroups.push({ name: activity.name, activities: [], fallback: [], tools: [activity] })
+        return
+      }
+      const tools = group.tools ?? (group.tools = [])
+      const pending = tools.find((entry) => entry.name === activity.name && !entry.text && activity.text)
+      if (pending) {
+        pending.text = activity.text
+        pending.status = activity.status
+        pending.itemId = activity.itemId ?? pending.itemId
+        return
+      }
+      if (tools.some((entry) => entry.name === activity.name && entry.text === activity.text)) return
+      tools.push(activity)
+    }
+    const nestedTarget = (name, args) => {
+      if (name === 'write_stdin') {
+        const match = args.match(/session_id\s*:\s*(\d+)/)
+        return match ? `session ${match[1]}` : ''
+      }
+      if (name === 'update_goal') {
+        const match = args.match(/status\s*:\s*"([^"]+)"/)
+        return match ? match[1] : ''
+      }
+      return ''
+    }
     for await (const line of lines) {
       let record
       try { record = JSON.parse(line) } catch { continue }
@@ -152,7 +193,7 @@ async function codexMetrics(id, outputId = null, commandOnly = false) {
       if (record.type === 'event_msg' && payload.type === 'task_started') {
         turns++
         const timestamp = typeof record.timestamp === 'string' ? Date.parse(record.timestamp) : NaN
-        currentTurn = { id: payload.turn_id || String(turns), startedAt: Number.isFinite(timestamp) ? timestamp : null, request: '', response: '', tools: [], activities: [], activityGroups: [], commands: [], files: [], fileStats: {}, nativeFileSeen: [], nativeFileIncomplete: [], skills: [], llmResponses: [], contextWindow: typeof payload.model_context_window === 'number' ? payload.model_context_window : null }
+        currentTurn = { id: payload.turn_id || String(turns), startedAt: Number.isFinite(timestamp) ? timestamp : null, request: '', response: '', tools: [], activities: [], activityGroups: [], files: [], fileStats: {}, nativeFileSeen: [], nativeFileIncomplete: [], skills: [], llmResponses: [], contextWindow: typeof payload.model_context_window === 'number' ? payload.model_context_window : null }
         history.push(currentTurn)
         if (payload.turn_id) turnsById.set(payload.turn_id, currentTurn)
       }
@@ -216,8 +257,14 @@ async function codexMetrics(id, outputId = null, commandOnly = false) {
         } else if (command) commands.push(command)
         for (const text of commands) activities.push({ kind: 'command', text, status: 'unknown', exitCode: null, duration: null })
         turn.activities.push(...activities)
-        const group = { name: call.name, activities: [], fallback: activities }
+        const group = { name: call.name, activities: [], fallback: activities, tools: [] }
         turn.activityGroups.push(group)
+        const nestedNames = [...args.matchAll(/tools\.([A-Za-z_$][\w$]*)\s*\(/g)].map((match) => match[1])
+        for (const nestedName of nestedNames) {
+          if (nestedName === 'exec_command' || nestedName === 'apply_patch') continue
+          const name = nestedName === 'web__run' ? 'web.search' : nestedName
+          group.tools.push({ kind: 'tool', name, text: nestedTarget(name, args), status: 'unknown', exitCode: null, duration: null, itemId: null, hasOutput: false, stats: null })
+        }
         if (typeof payload.call_id === 'string') {
           const entry = { call, activities, group, turn }
           callsById.set(payload.call_id, entry)
@@ -266,6 +313,7 @@ async function codexMetrics(id, outputId = null, commandOnly = false) {
               if (typeof result.wall_time_seconds === 'number') activity.duration = result.wall_time_seconds
             }
           }
+          for (const activity of entry.group.tools ?? []) if (activity.status === 'unknown') activity.status = call.status === 'failed' ? 'failed' : 'success'
           pendingCalls.delete(payload.call_id)
         }
       }
@@ -310,15 +358,18 @@ async function codexMetrics(id, outputId = null, commandOnly = false) {
             }
           }
         }
+        if (item?.type === 'ImageView') {
+          const path = typeof item.path === 'string' ? item.path.replace(/^file:\/\/\//i, '') : ''
+          addToolActivity(turn, { kind: 'tool', name: 'view_image', text: path, status: 'success', exitCode: null, duration: null, itemId: typeof item.id === 'string' ? item.id : null, hasOutput: false, stats: null })
+        } else if (item?.type === 'Extension') {
+          const name = typeof item.kind === 'string' ? item.kind : 'extension'
+          const query = typeof item.query === 'string' ? item.query : Array.isArray(item.action?.queries) ? item.action.queries[0] : ''
+          const results = Array.isArray(item.results) ? item.results.length : 0
+          const text = typeof query === 'string' && query ? query : results ? `${results} result${results === 1 ? '' : 's'}` : ''
+          addToolActivity(turn, { kind: 'tool', name, text, status: 'success', exitCode: null, duration: null, itemId: typeof item.id === 'string' ? item.id : null, hasOutput: results > 0, stats: null })
+        }
         if (item?.type === 'UserMessage') turn.request = oneLine(textOf(item.content)) || turn.request
         if (item?.type === 'AgentMessage' && item.phase === 'final_answer') turn.response = oneLine(textOf(item.content)) || turn.response
-        if (item?.type === 'CommandExecution') {
-          const command = oneLine(item.command)
-          if (command) {
-            turn.commands.push({ command, status: item.exit_code == null ? 'unknown' : item.exit_code === 0 ? 'success' : 'failed', exitCode: typeof item.exit_code === 'number' ? item.exit_code : null })
-            recordSkillReads(turn, item.command)
-          }
-        }
       }
       if (turn && record.type === 'event_msg' && payload.type === 'task_complete') turn.response = oneLine(payload.last_agent_message) || turn.response
       if (record.type !== 'event_msg') continue
@@ -355,7 +406,8 @@ async function codexMetrics(id, outputId = null, commandOnly = false) {
       }
       for (const path of turn.files) addFile(path)
       for (const group of turn.activityGroups) {
-        for (const activity of group.activities.length ? group.activities : group.fallback) {
+        const groupActivities = [...(group.activities.length ? group.activities : group.fallback), ...(group.tools ?? [])]
+        for (const activity of groupActivities) {
           if (activity.kind === 'file') {
             const file = addFile(activity.text)
             if (activity.status === 'success' && activity.stats) {
@@ -379,7 +431,7 @@ async function codexMetrics(id, outputId = null, commandOnly = false) {
     const durationMs = firstStartedAt != null && lastActivityAt != null && lastActivityAt >= firstStartedAt ? lastActivityAt - firstStartedAt : null
     const fileEntries = [...files.values()]
     const recordedEdits = Object.fromEntries(fileEntries.filter((file) => file.seen && !file.incomplete).map((file) => [file.path, { added: file.added, removed: file.removed }]))
-    return { turns, tokenUsage, sessionActivity: { tools: [...toolCounts].map(([name, count]) => ({ name, count })), skills: [...skills], failedCommands, failedActivities, models: [...models], llmRequests, files: fileEntries.map((file) => file.path), recordedEdits, durationMs }, context, history: history.slice(-50).reverse().map(({ llmResponses, nativeFileSeen, nativeFileIncomplete, ...turn }) => ({ ...turn, activityGroups: turn.activityGroups.map(({ fallback, ...group }) => ({ ...group, activities: group.activities.length ? group.activities : fallback })), llmRequests: llmResponses.length, requests: llmResponses })), historyTruncated: history.length > 50 }
+    return { turns, tokenUsage, sessionActivity: { tools: [...toolCounts].map(([name, count]) => ({ name, count })), skills: [...skills], failedCommands, failedActivities, models: [...models], llmRequests, files: fileEntries.map((file) => file.path), recordedEdits, durationMs }, context, history: history.slice(-50).reverse().map(({ llmResponses, nativeFileSeen, nativeFileIncomplete, ...turn }) => ({ ...turn, activityGroups: turn.activityGroups.map(({ fallback, tools, ...group }) => ({ ...group, activities: [...(group.activities.length ? group.activities : fallback), ...(tools ?? [])] })), llmRequests: llmResponses.length, requests: llmResponses })), historyTruncated: history.length > 50 }
   } finally { await handle.close() }
 }
 
@@ -431,7 +483,7 @@ async function openCodeMetrics(id, outputId = null, commandOnly = false) {
     }
     const ensureTurn = (message, timestamp) => {
       const data = parseJson(message.data) ?? {}
-      currentTurn = { id: message.id, startedAt: Number.isFinite(timestamp) ? timestamp : null, request: oneLine(typeof data.text === 'string' ? data.text : ''), response: '', tools: [], activities: [], activityGroups: [], commands: [], files: [], fileStats: {}, skills: [], llmResponses: [], contextWindow: null }
+      currentTurn = { id: message.id, startedAt: Number.isFinite(timestamp) ? timestamp : null, request: oneLine(typeof data.text === 'string' ? data.text : ''), response: '', tools: [], activities: [], activityGroups: [], files: [], fileStats: {}, skills: [], llmResponses: [], contextWindow: null }
       history.push(currentTurn)
       if (firstStartedAt == null) firstStartedAt = currentTurn.startedAt
       return currentTurn
@@ -468,17 +520,15 @@ async function openCodeMetrics(id, outputId = null, commandOnly = false) {
       })
       if (command) {
         activities.push({ kind: 'command', text: command, status, exitCode, duration, itemId, hasOutput: content.length > 0, stats: null })
-        turn.commands.push({ command: oneLine(command), status, exitCode })
         recordSkillReads(turn, command)
       }
       const kind = paths.length && command ? 'File change and command' : paths.length ? 'File change' : command ? 'Command' : name
       const summary = paths.length ? paths.map((path) => path.split(/[\\/]/).pop()).join(', ') : command ? oneLine(command) : ''
       turn.tools.push({ name, kind, summary, input: command ? oneLine(command) : oneLine(JSON.stringify(input)), inputKind: command ? 'Command' : 'Tool input', status, exitCode })
+      if (!activities.length) activities.push({ kind: 'tool', name, text: toolTarget(name, input) || name, status, exitCode, duration, itemId, hasOutput: content.length > 0, stats: null })
       turn.activities.push(...activities)
-      if (activities.length) {
-        batch.activities.push(...activities)
-        if (!batch.names.includes(name)) batch.names.push(name)
-      }
+      batch.activities.push(...activities)
+      if (!batch.names.includes(name)) batch.names.push(name)
       if (name === 'skill' && typeof input.id === 'string' && !turn.skills.includes(input.id)) turn.skills.push(input.id)
       if ((name === 'read' || name === 'edit' || name === 'write') && typeof input.path === 'string') {
         const skill = input.path.match(/[\\/]skills[\\/]([^\\/]+)[\\/]SKILL\.md$/i)?.[1]
@@ -507,7 +557,7 @@ async function openCodeMetrics(id, outputId = null, commandOnly = false) {
         if (part.type === 'text' && typeof partData.text === 'string') turn.response = oneLine(partData.text) || turn.response
         else if (part.type === 'tool') addTool(turn, part, partData, batch)
       }
-      if (batch.activities.length) turn.activityGroups.push({ name: batch.names.join(', '), activities: batch.activities, fallback: [] })
+      if (batch.names.length) turn.activityGroups.push({ name: batch.names.join(', '), activities: batch.activities, fallback: [] })
       const tokens = data.tokens && typeof data.tokens === 'object' ? data.tokens : null
       if (!tokens) continue
       const rawInput = numberOrNull(tokens.input)
