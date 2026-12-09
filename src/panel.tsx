@@ -5,7 +5,7 @@ type RemoteEntry = { kind: string; role?: string; text?: string; name?: string; 
 type Agent = { terminalId: string | null; title: string | null; agent: string | null; state: string; stateStartedAt: number; sessionId?: string | null; task?: { title: string } | null }
 type Activity = { kind: 'file' | 'command' | 'tool'; name?: string; text: string; status: 'success' | 'failed' | 'unknown'; exitCode: number | null; duration: number | null; itemId?: string | null; hasOutput?: boolean; output?: string | null; outputTruncated?: boolean; truncated?: boolean; stats?: { added: number; removed: number } | null }
 type Turn = { id: string; startedAt: number | null; request: string; response: string; llmRequests: number; contextWindow: number | null; requests: { id: string; model: string | null; input: number | null; cached: number | null; output: number | null; total: number | null }[]; tools: { name: string; kind: string; summary: string; input: string; inputKind: string; status: 'success' | 'failed' | 'unknown'; exitCode: number | null }[]; activities: Activity[]; activityGroups: { name: string; activities: Activity[] }[]; files: string[]; fileStats: Record<string, { added: number; removed: number }>; skills: string[] }
-type CodexMetrics = { turns: number; tokenUsage: { totalTokens: number; inputTokens: number; cachedTokens: number; outputTokens: number } | null; sessionActivity: { tools: { name: string; count: number }[]; skills: string[]; failedCommands: number; failedActivities: Activity[]; models: string[]; llmRequests: number; files: string[]; recordedEdits: Record<string, { added: number; removed: number }>; durationMs: number | null }; context: { input: number; capacity: number } | null; history: Turn[]; historyTruncated: boolean }
+type CodexMetrics = { turns: number; tokenUsage: { totalTokens: number; inputTokens: number; cachedTokens: number; outputTokens: number } | null; sessionActivity?: { tools: { name: string; count: number }[]; skills: string[]; failedCommands: number; failedActivities: Activity[]; models: string[]; llmRequests: number; files: string[]; recordedEdits: Record<string, { added: number; removed: number }>; durationMs: number | null }; context: { input: number; capacity: number } | null; history: Turn[]; historyTruncated: boolean }
 type SessionData = { metadata: Session | null; providerId: string | null; metrics: CodexMetrics | null; partialTurns: Turn[] | null; partialTruncated: boolean }
 type Session = { sessionId: string; agent: string; title: string; workspaceId: string | null; hostId: string; branch: string | null; createdAt: number | null; updatedAt: number; messageCount: number; totalTokens: number; running: boolean }
 declare module 'orca' {
@@ -518,9 +518,59 @@ function ActivityEntry({ activity, entryKey, sessionId }: { activity: Activity; 
   </Stack>
 }
 
+function asArray<T>(value: T[] | null | undefined): T[] {
+  return Array.isArray(value) ? value : []
+}
+
+function normalizeTurn(turn: Turn): Turn {
+  const requests = asArray(turn.requests)
+  const files = asArray(turn.files).filter((path): path is string => typeof path === 'string')
+  const skills = asArray(turn.skills).filter((skill): skill is string => typeof skill === 'string')
+  return {
+    ...turn,
+    id: typeof turn.id === 'string' ? turn.id : '',
+    startedAt: typeof turn.startedAt === 'number' && Number.isFinite(turn.startedAt) ? turn.startedAt : null,
+    request: typeof turn.request === 'string' ? turn.request : '',
+    response: typeof turn.response === 'string' ? turn.response : '',
+    llmRequests: typeof turn.llmRequests === 'number' ? turn.llmRequests : requests.length,
+    contextWindow: typeof turn.contextWindow === 'number' && Number.isFinite(turn.contextWindow) ? turn.contextWindow : null,
+    requests,
+    tools: asArray(turn.tools),
+    activities: asArray(turn.activities),
+    activityGroups: asArray(turn.activityGroups).map((group) => ({ name: typeof group?.name === 'string' ? group.name : 'Activity', activities: asArray(group?.activities) })),
+    files,
+    fileStats: turn.fileStats && typeof turn.fileStats === 'object' ? turn.fileStats : {},
+    skills
+  }
+}
+
+function normalizeMetrics(value: CodexMetrics | null): CodexMetrics | null {
+  if (!value || typeof value !== 'object') return null
+  const history = asArray(value.history).map(normalizeTurn)
+  const activity = value.sessionActivity
+  const normalized: CodexMetrics = {
+    ...value,
+    turns: typeof value.turns === 'number' ? value.turns : history.length,
+    history,
+    historyTruncated: value.historyTruncated === true
+  }
+  if (activity && typeof activity === 'object') normalized.sessionActivity = {
+    tools: asArray(activity.tools),
+    skills: asArray(activity.skills).filter((skill): skill is string => typeof skill === 'string'),
+    failedCommands: typeof activity.failedCommands === 'number' ? activity.failedCommands : 0,
+    failedActivities: asArray(activity.failedActivities),
+    models: asArray(activity.models).filter((model): model is string => typeof model === 'string'),
+    llmRequests: typeof activity.llmRequests === 'number' ? activity.llmRequests : 0,
+    files: asArray(activity.files).filter((path): path is string => typeof path === 'string'),
+    recordedEdits: activity.recordedEdits && typeof activity.recordedEdits === 'object' ? activity.recordedEdits : {},
+    durationMs: typeof activity.durationMs === 'number' ? activity.durationMs : null
+  }
+  return normalized
+}
+
 function remoteTurns(entries: RemoteEntry[]): Turn[] {
   const turns: Turn[] = []
-  for (const entry of entries) {
+  for (const entry of asArray(entries)) {
     if (entry.kind === 'message' && entry.role === 'user' && entry.text) turns.push({ id: `partial-${turns.length}`, startedAt: null, request: entry.text, response: '', llmRequests: 0, contextWindow: null, requests: [], tools: [], activities: [], activityGroups: [], files: [], fileStats: {}, skills: [] })
     else if (entry.kind === 'message' && entry.role === 'assistant' && entry.text) {
       if (!turns.length) turns.push({ id: 'partial-0', startedAt: null, request: '', response: '', llmRequests: 0, contextWindow: null, requests: [], tools: [], activities: [], activityGroups: [], files: [], fileStats: {}, skills: [] })
@@ -532,13 +582,13 @@ function remoteTurns(entries: RemoteEntry[]): Turn[] {
 }
 
 function localSessionData(agent: Agent, history: Session[], usageBySession: Record<string, CodexMetrics | null>): SessionData {
-  return { metadata: history.find((item) => agent.sessionId && item.sessionId === agent.sessionId && item.agent === agent.agent) ?? null, providerId: agent.sessionId ?? null, metrics: agent.sessionId ? usageBySession[agent.sessionId] ?? null : null, partialTurns: null, partialTruncated: false }
+  return { metadata: history.find((item) => agent.sessionId && item.sessionId === agent.sessionId && item.agent === agent.agent) ?? null, providerId: agent.sessionId ?? null, metrics: normalizeMetrics(agent.sessionId ? usageBySession[agent.sessionId] ?? null : null), partialTurns: null, partialTruncated: false }
 }
 
 function remoteSessionData(sessionId: string | null | undefined, details: { session: string; value: { metrics: CodexMetrics | null; providerId: string | null; metadata: Session | null } | null } | null, preview: { session: string; entries: RemoteEntry[]; limited: boolean } | null): SessionData {
   const match = details?.session === sessionId ? details.value : null
   const fallback = preview?.session === sessionId ? preview : null
-  return { metadata: match?.metadata ?? null, providerId: match?.providerId ?? null, metrics: match?.metrics ?? null, partialTurns: fallback ? remoteTurns(fallback.entries) : null, partialTruncated: fallback?.limited ?? false }
+  return { metadata: match?.metadata ?? null, providerId: match?.providerId ?? null, metrics: normalizeMetrics(match?.metrics ?? null), partialTurns: fallback ? remoteTurns(fallback.entries) : null, partialTruncated: fallback?.limited ?? false }
 }
 
 export default function Panel() {

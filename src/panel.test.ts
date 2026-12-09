@@ -246,3 +246,52 @@ test('Positive Case: activity rows keep failed status and count unique files', a
   assert.deepEqual(view.errors, [])
   await view.unmount()
 })
+
+test('Negative Case: older metrics without activity arrays still render', async () => {
+  const host = mockHost({ results: { 'agents.list': { agents: [{ agent: 'codex', terminalId: null, sessionId: 'legacy-session', title: 'Legacy metrics', state: 'done', stateStartedAt: 0 }] } }, requests: {
+    'sessions.list': { sessions: [], truncated: false },
+    'session.metrics': { turns: 0, tokenUsage: null, context: null, sessionActivity: { tools: [], skills: [], failedCommands: 0, failedActivities: [], llmRequests: 2, files: [], recordedEdits: {}, durationMs: null }, history: [], historyTruncated: false }
+  } })
+  const view = await mount(panel, { host })
+  await view.toggle({ type: 'Collapsible', text: /Legacy metrics/ })
+  assert.ok(view.find({ type: 'Text', text: 'Models · 0' }))
+  assert.ok(view.find({ type: 'Text', text: 'Skills · 0' }))
+  assert.ok(view.find({ type: 'Text', text: 'Changed files · 0 recorded' }))
+  assert.ok(view.find({ type: 'Collapsible', label: 'Conversation · 0 turns' }))
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('Negative Case: turns without activity arrays still render', async () => {
+  const host = mockHost({ results: { 'agents.list': { agents: [{ agent: 'codex', terminalId: null, sessionId: 'legacy-turn-session', title: 'Legacy turn', state: 'done', stateStartedAt: 0 }] } }, requests: {
+    'sessions.list': { sessions: [], truncated: false },
+    'session.metrics': { turns: 1, tokenUsage: null, context: null, sessionActivity: { tools: [], skills: [], failedCommands: 0, failedActivities: [], models: [], llmRequests: 0, files: [], recordedEdits: {}, durationMs: null }, historyTruncated: false, history: [{ id: 'legacy-turn', startedAt: null, request: 'Legacy request', response: 'Legacy response', llmRequests: 0 }] }
+  } })
+  const view = await mount(panel, { host })
+  await view.toggle({ type: 'Collapsible', text: /Legacy turn/ })
+  await view.toggle({ type: 'Collapsible', label: 'Conversation · 1 turn' })
+  assert.ok(view.find({ type: 'Text', text: /0 requests · 0 tools · 0 files · 0 skills/ }))
+  await view.toggle({ type: 'Collapsible', label: 'Details' })
+  assert.ok(view.findAll({ type: 'Markdown' }).some((element) => typeof element.props.content === 'string' && element.props.content.includes('Legacy request')))
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('Negative Case: remote metrics from an older worker still render', async () => {
+  const host = mockHost({ results: { 'agents.list': { agents: [] }, 'workspace.readContext': null }, requests: {
+    'sessions.list': { sessions: [], truncated: false },
+    'remote.environments': [{ id: '11111111-1111-1111-1111-111111111111', name: 'PC' }],
+    'remote.agents': { agents: [{ orcaSessionId: '22222222-2222-2222-2222-222222222222', workspace: 'Project', worktreeId: 'workspace-1', title: 'Legacy remote', state: 'done', agent: 'codex' }], truncated: false },
+    'remote.read': { entries: [], limited: false },
+    'remote.metrics': { providerId: 'legacy-provider-id', metadata: null, metrics: { turns: 1, tokenUsage: null, context: null, sessionActivity: { tools: [], skills: [], failedCommands: 0, failedActivities: [], llmRequests: 0, files: [], recordedEdits: {}, durationMs: null }, historyTruncated: false, history: [{ id: 'remote-legacy-turn', request: 'Remote legacy', response: 'Done', llmRequests: 0 }] } }
+  } })
+  const view = await mount(panel, { host })
+  await view.select({ type: 'Select', label: 'Source' }, '11111111-1111-1111-1111-111111111111')
+  await view.select({ type: 'Select', label: 'Workspace' }, 'workspace-1')
+  await view.toggle({ type: 'Collapsible', label: 'Legacy remote' })
+  assert.ok(view.find({ type: 'Text', text: 'Models · 0' }))
+  await view.toggle({ type: 'Collapsible', label: 'Conversation · 1 turn' })
+  assert.ok(view.find({ type: 'Text', text: /Remote legacy/ }))
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
