@@ -1,6 +1,22 @@
 # Session Insights
 
-An Orca sidebar plugin for inspecting agent sessions in the active workspace. It shows session status, token usage, context usage, tools, skills, recorded file changes, and a preview of the latest conversation turns.
+**See what your agents are doing, how much context they use, and what happened along the way.**
+
+Session Insights brings your Orca workspace sessions into one sidebar, so you can move from a quick status check to the details behind an agent's work. **Currently, detailed session insights are supported only for Codex.**
+
+![Session Insights panel showing Codex session metrics and activity, with illustrative conversation text](assets/session-insights-screenshot.png)
+
+*Conversation text in the screenshot is illustrative.*
+
+## Why Session Insights?
+
+- **Get oriented quickly:** see active agents and session history in your workspace.
+- **Understand usage:** inspect recorded token totals, context usage, models, and requests for supported Codex sessions.
+- **Follow the work:** explore recorded tools, skills, commands, and file changes, including command output when available.
+- **Pick up the thread:** preview recent conversation turns without leaving the sidebar.
+- **Work across environments:** browse sessions in a connected remote Orca environment.
+
+Details depend on the session data and environment available; see [Data and limitations](#data-and-limitations).
 
 ## Installation
 

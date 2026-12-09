@@ -4,8 +4,8 @@
   "name": "Session Insights",
   "publisher": "arifirdaus3",
   "license": "MIT",
-  "version": "0.2.0",
-  "description": "Shows agent sessions in the focused workspace.",
+  "version": "0.2.1",
+  "description": "See what Codex is doing and understand token and context usage without leaving your Orca workspace.",
   "engines": {
     "orca": ">=1.4.259"
   },
@@ -33,5 +33,17 @@
       "kind": "history:read"
     }
   ],
-  "main": "worker/main.mjs"
+  "main": "worker/main.mjs",
+  "cover": {
+    "path": "assets/cover.png",
+    "alt": "Session Insights for Codex with a view of session metrics"
+  },
+  "screenshots": [
+    {
+      "path": "assets/gallery.png",
+      "alt": "Session Insights panel showing Codex metrics and activity with example conversation text",
+      "caption": "Explore session activity and recent conversation. Conversation text is illustrative.",
+      "theme": "dark"
+    }
+  ]
 }
