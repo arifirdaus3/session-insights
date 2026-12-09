@@ -53,6 +53,26 @@ function patchLineStats(patch) {
   }
   return { added, removed }
 }
+function patchFileSection(patch, path) {
+  const target = pathKey(path)
+  const sections = []
+  let current = null
+  for (const line of patch.split(/\r?\n/)) {
+    const header = line.match(/^\*\*\* (?:Add|Update|Delete) File: (.+)$/)
+    if (header) {
+      current = { path: header[1].trim(), lines: [line] }
+      sections.push(current)
+      continue
+    }
+    if (line === '*** Begin Patch' || line === '*** End Patch') {
+      current = null
+      continue
+    }
+    if (current) current.lines.push(line)
+  }
+  const section = sections.find((entry) => pathKey(entry.path) === target)
+  return section ? section.lines.join('\n').trim() : null
+}
 function toolTarget(name, input) {
   if (!input || typeof input !== 'object') return ''
   if (name === 'skill' && typeof input.id === 'string') return oneLine(input.id)
@@ -183,10 +203,23 @@ async function codexMetrics(id, outputId = null, commandOnly = false) {
       if (!payload || typeof payload !== 'object') continue
       if (outputId !== null) {
         const item = payload.item
-        if (record.type === 'event_msg' && payload.type === 'item_completed' && item?.type === 'CommandExecution' && item.id === outputId) {
-          const output = typeof item.aggregated_output === 'string' ? item.aggregated_output : null
-          const command = Array.isArray(item.command) ? item.command[item.command.length - 1] : item.command
-          outputResult = commandOnly ? { command: typeof command === 'string' ? command.slice(0, 32000) : null, truncated: typeof command === 'string' && command.length > 32000 } : { output: output ? output.slice(0, 32000) : null, truncated: output != null && output.length > 32000 }
+        if (record.type === 'event_msg' && payload.type === 'item_completed' && item?.id === outputId) {
+          if (item.type === 'CommandExecution') {
+            const output = typeof item.aggregated_output === 'string' ? item.aggregated_output : null
+            const command = Array.isArray(item.command) ? item.command[item.command.length - 1] : item.command
+            outputResult = commandOnly ? { command: typeof command === 'string' ? command.slice(0, 32000) : null, truncated: typeof command === 'string' && command.length > 32000 } : { output: output ? output.slice(0, 32000) : null, truncated: output != null && output.length > 32000 }
+          } else {
+            const output = typeof item.aggregated_output === 'string'
+              ? item.aggregated_output
+              : typeof item.output === 'string'
+                ? item.output
+                : Array.isArray(item.content)
+                  ? textOf(item.content)
+                  : Array.isArray(item.results)
+                    ? JSON.stringify(item.results, null, 2)
+                    : null
+            if (output != null) outputResult = { output: output ? output.slice(0, 32000) : null, truncated: output.length > 32000 }
+          }
         }
         continue
       }
@@ -248,7 +281,10 @@ async function codexMetrics(id, outputId = null, commandOnly = false) {
         const summary = patchFiles.length ? patchFiles.map((path) => path.split(/[\\/]/).pop()).join(', ') : command ? oneLine(command) : ''
         const call = { name: oneLine(payload.name) || 'Tool', kind, summary, input: command ? oneLine(command) : oneLine(args), inputKind: command ? 'Command' : 'Tool input', status: 'unknown', exitCode: null }
         turn.tools.push(call)
-        const activities = patchFiles.map((path) => ({ kind: 'file', text: path, status: 'unknown', exitCode: null, duration: null }))
+        const activities = patchFiles.map((path) => {
+          const diff = patchFileSection(patchText, path)
+          return { kind: 'file', text: path, status: 'unknown', exitCode: null, duration: null, output: diff ? diff.slice(0, 32000) : null, outputTruncated: diff != null && diff.length > 32000, hasOutput: Boolean(diff) }
+        })
         const commands = []
         if (payload.name === 'exec') {
           for (const match of args.matchAll(/tools\.exec_command\(\s*\{\s*cmd\s*:\s*("(?:[^"\\]|\\.)*")/gs)) {
@@ -354,7 +390,7 @@ async function codexMetrics(id, outputId = null, commandOnly = false) {
                 const previous = turn.fileStats[turnPath] || { added: 0, removed: 0 }
                 turn.fileStats[turnPath] = { added: previous.added + stats.added, removed: previous.removed + stats.removed }
               }
-              group.activities.push({ kind: 'file', text: path, status: item.status === 'completed' ? 'success' : item.status === 'failed' ? 'failed' : 'unknown', exitCode: null, duration: null, stats })
+              group.activities.push({ kind: 'file', text: path, status: item.status === 'completed' ? 'success' : item.status === 'failed' ? 'failed' : 'unknown', exitCode: null, duration: null, stats, output: diff ? diff.slice(0, 32000) : null, outputTruncated: diff != null && diff.length > 32000, hasOutput: Boolean(diff) })
             }
           }
         }
@@ -500,6 +536,8 @@ async function openCodeMetrics(id, outputId = null, commandOnly = false) {
       const duration = typeof data.time?.completed === 'number' && typeof data.time?.created === 'number' ? (data.time.completed - data.time.created) / 1000 : null
       const itemId = typeof data.id === 'string' ? data.id : typeof part.call_id === 'string' ? part.call_id : null
       const content = Array.isArray(state.content) ? state.content.map((entry) => typeof entry?.text === 'string' ? entry.text : '').filter(Boolean).join('\n') : ''
+      const errorText = typeof state.error?.message === 'string' ? state.error.message : ''
+      const hasOutput = content.length > 0 || errorText.length > 0
       const changes = Array.isArray(state.metadata?.files) ? state.metadata.files.filter((change) => change && typeof change.file === 'string') : []
       const directPath = (name === 'edit' || name === 'write') && typeof input.path === 'string' ? input.path : null
       const paths = []
@@ -516,16 +554,16 @@ async function openCodeMetrics(id, outputId = null, commandOnly = false) {
       if (directPath) addTurnFile(turn, directPath)
       const activities = paths.map((path) => {
         const patch = changes.find((change) => pathKey(change.file) === pathKey(path))?.patch
-        return { kind: 'file', text: path, status, exitCode: null, duration: null, stats: typeof patch === 'string' ? patchLineStats(patch) : null }
+        return { kind: 'file', text: path, status, exitCode: null, duration: null, stats: typeof patch === 'string' ? patchLineStats(patch) : null, output: typeof patch === 'string' ? patch.slice(0, 32000) : null, outputTruncated: typeof patch === 'string' && patch.length > 32000, hasOutput: typeof patch === 'string' && patch.length > 0 }
       })
       if (command) {
-        activities.push({ kind: 'command', text: command, status, exitCode, duration, itemId, hasOutput: content.length > 0, stats: null })
+        activities.push({ kind: 'command', text: command, status, exitCode, duration, itemId, hasOutput, stats: null })
         recordSkillReads(turn, command)
       }
       const kind = paths.length && command ? 'File change and command' : paths.length ? 'File change' : command ? 'Command' : name
       const summary = paths.length ? paths.map((path) => path.split(/[\\/]/).pop()).join(', ') : command ? oneLine(command) : ''
       turn.tools.push({ name, kind, summary, input: command ? oneLine(command) : oneLine(JSON.stringify(input)), inputKind: command ? 'Command' : 'Tool input', status, exitCode })
-      if (!activities.length) activities.push({ kind: 'tool', name, text: toolTarget(name, input) || name, status, exitCode, duration, itemId, hasOutput: content.length > 0, stats: null })
+      if (!activities.length) activities.push({ kind: 'tool', name, text: toolTarget(name, input) || name, status, exitCode, duration, itemId, hasOutput, stats: null })
       turn.activities.push(...activities)
       batch.activities.push(...activities)
       if (!batch.names.includes(name)) batch.names.push(name)

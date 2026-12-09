@@ -3,7 +3,7 @@ import { atom, Badge, Box, Button, Callout, CodeView, Collapsible, EmptyState, G
 type RemoteAgent = { orcaSessionId: string; workspace: string; worktreeId: string; title: string | null; state: string; agent: string }
 type RemoteEntry = { kind: string; role?: string; text?: string; name?: string; state?: string }
 type Agent = { terminalId: string | null; title: string | null; agent: string | null; state: string; stateStartedAt: number; sessionId?: string | null; task?: { title: string } | null }
-type Activity = { kind: 'file' | 'command' | 'tool'; name?: string; text: string; status: 'success' | 'failed' | 'unknown'; exitCode: number | null; duration: number | null; itemId?: string | null; hasOutput?: boolean; truncated?: boolean; stats?: { added: number; removed: number } | null }
+type Activity = { kind: 'file' | 'command' | 'tool'; name?: string; text: string; status: 'success' | 'failed' | 'unknown'; exitCode: number | null; duration: number | null; itemId?: string | null; hasOutput?: boolean; output?: string | null; outputTruncated?: boolean; truncated?: boolean; stats?: { added: number; removed: number } | null }
 type Turn = { id: string; startedAt: number | null; request: string; response: string; llmRequests: number; contextWindow: number | null; requests: { id: string; model: string | null; input: number | null; cached: number | null; output: number | null; total: number | null }[]; tools: { name: string; kind: string; summary: string; input: string; inputKind: string; status: 'success' | 'failed' | 'unknown'; exitCode: number | null }[]; activities: Activity[]; activityGroups: { name: string; activities: Activity[] }[]; files: string[]; fileStats: Record<string, { added: number; removed: number }>; skills: string[] }
 type CodexMetrics = { turns: number; tokenUsage: { totalTokens: number; inputTokens: number; cachedTokens: number; outputTokens: number } | null; sessionActivity: { tools: { name: string; count: number }[]; skills: string[]; failedCommands: number; failedActivities: Activity[]; models: string[]; llmRequests: number; files: string[]; recordedEdits: Record<string, { added: number; removed: number }>; durationMs: number | null }; context: { input: number; capacity: number } | null; history: Turn[]; historyTruncated: boolean }
 type SessionData = { metadata: Session | null; providerId: string | null; metrics: CodexMetrics | null; partialTurns: Turn[] | null; partialTruncated: boolean }
@@ -53,6 +53,8 @@ const openConversation = atom<string | null>(null)
 const openDetails = atom<string | null>(null)
 const openSummaryFiles = atom<string | null>(null)
 const openFailed = atom<string | null>(null)
+const openTurnActivity = atom<string | null>(null)
+const openTurnFiles = atom<string | null>(null)
 const supportedAgents = new Set(['codex', 'opencode2', 'opencode'])
 let feedbackTimer: ReturnType<typeof setTimeout> | undefined
 let copyTimer: ReturnType<typeof setTimeout> | undefined
@@ -194,18 +196,18 @@ async function loadCommandOutput(selection: { key: string; activity: Activity; s
   set(commandOutput, { key: selection.key, loading: true, output: null, truncated: false, error: null })
   try {
     const result = await requestCommand(selection.sessionId, selection.activity.itemId, false)
-    if (read(selectedActivity)?.key === selection.key) set(commandOutput, { key: selection.key, loading: false, output: (result && 'output' in result ? result.output : null) ?? null, truncated: result?.truncated ?? false, error: null })
+    if (read(commandOutput)?.key === selection.key) set(commandOutput, { key: selection.key, loading: false, output: (result && 'output' in result ? result.output : null) ?? null, truncated: result?.truncated ?? false, error: null })
   } catch (cause) {
-    if (read(selectedActivity)?.key === selection.key) set(commandOutput, { key: selection.key, loading: false, output: null, truncated: false, error: cause instanceof Error ? cause.message : 'Unable to load output.' })
+    if (read(commandOutput)?.key === selection.key) set(commandOutput, { key: selection.key, loading: false, output: null, truncated: false, error: cause instanceof Error ? cause.message : 'Unable to load output.' })
   }
 }
-async function selectCommand(key: string, activity: Activity, sessionId: string | null): Promise<void> {
+async function toggleActivity(key: string, activity: Activity, sessionId: string | null): Promise<void> {
   set(openOutput, null)
   set(rawOutput, null)
   set(textCopyStatus, null)
   if (read(selectedActivity)?.key === key) { set(selectedActivity, null); return }
   set(selectedActivity, { key, activity, sessionId })
-  if (!sessionId || !activity.itemId || !activity.truncated) return
+  if (activity.kind !== 'command' || !sessionId || !activity.itemId || !activity.truncated) return
   set(commandDetail, { key, loading: true, command: null, truncated: false, error: null })
   try {
     const result = await requestCommand(sessionId, activity.itemId, true)
@@ -214,17 +216,15 @@ async function selectCommand(key: string, activity: Activity, sessionId: string 
     if (read(selectedActivity)?.key === key) set(commandDetail, { key, loading: false, command: null, truncated: false, error: cause instanceof Error ? cause.message : 'Unable to load command.' })
   }
 }
-async function copyActivityText(key: string, value: string, kind: 'command' | 'output'): Promise<void> {
+async function copyActivityText(key: string, value: string, kind: 'input' | 'output'): Promise<void> {
   const statusKey = `${key}:${kind}`
   if (textCopyTimer) clearTimeout(textCopyTimer)
   try {
     await plugin.request('text.copy', { text: value })
-    if (read(selectedActivity)?.key === key) {
-      set(textCopyStatus, { key: statusKey, message: 'Copied', error: false })
-      textCopyTimer = setTimeout(() => { if (read(textCopyStatus)?.key === statusKey) set(textCopyStatus, null) }, 1600)
-    }
+    set(textCopyStatus, { key: statusKey, message: 'Copied', error: false })
+    textCopyTimer = setTimeout(() => { if (read(textCopyStatus)?.key === statusKey) set(textCopyStatus, null) }, 1600)
   } catch (cause) {
-    if (read(selectedActivity)?.key === key) set(textCopyStatus, { key: statusKey, message: cause instanceof Error ? cause.message : 'Copy failed.', error: true })
+    set(textCopyStatus, { key: statusKey, message: cause instanceof Error ? cause.message : 'Copy failed.', error: true })
   }
 }
 function formatJsonOutput(value: string, truncated: boolean): string | null {
@@ -257,6 +257,27 @@ function formatDate(value: number | null | undefined): string {
 function formatCount(value: number | null | undefined): string {
   return value != null ? value.toLocaleString() : 'Not available'
 }
+function formatMetric(value: number | null | undefined): string {
+  return value != null ? value.toLocaleString() : '—'
+}
+function plural(count: number, singular: string, pluralForm = `${singular}s`): string {
+  return `${formatCount(count)} ${count === 1 ? singular : pluralForm}`
+}
+const OUTPUT_LANGUAGES: Record<string, string> = {
+  ts: 'typescript', tsx: 'tsx', js: 'javascript', jsx: 'jsx', mjs: 'javascript', cjs: 'javascript',
+  json: 'json', md: 'markdown', markdown: 'markdown', mdx: 'markdown',
+  css: 'css', scss: 'scss', less: 'less', html: 'html', htm: 'html',
+  py: 'python', go: 'go', rs: 'rust', java: 'java', kt: 'kotlin',
+  c: 'c', h: 'c', cpp: 'cpp', hpp: 'cpp', cs: 'csharp', php: 'php', rb: 'ruby',
+  sh: 'bash', bash: 'bash', zsh: 'bash', ps1: 'powershell', sql: 'sql',
+  yml: 'yaml', yaml: 'yaml', toml: 'toml', xml: 'xml', diff: 'diff', patch: 'diff'
+}
+function outputLanguage(activity: Activity, value: string | null): string | undefined {
+  if (activity.kind === 'file') return 'diff'
+  if (value && /(^|\n)(?:diff --git |@@ |\+\+\+ |--- )/.test(value)) return 'diff'
+  const extension = (activity.text || activity.name || '').match(/\.([A-Za-z0-9]+)$/)?.[1]?.toLowerCase()
+  return extension ? OUTPUT_LANGUAGES[extension] : undefined
+}
 function formatDuration(value: number | null): string {
   if (value == null) return 'Not available'
   const minutes = Math.floor(value / 60000)
@@ -271,6 +292,77 @@ function contextTone(input: number | null | undefined, capacity: number | null |
   const ratio = input / capacity
   return ratio >= 0.9 ? 'danger' : ratio >= 0.75 ? 'warning' : 'neutral'
 }
+function formatContextPercent(input: number | null | undefined, capacity: number | null | undefined): string | null {
+  return input != null && capacity != null && capacity > 0 ? `${(input / capacity * 100).toFixed(1)}%` : null
+}
+function isFailedActivity(activity: Activity): boolean {
+  return activity.status === 'failed' || (activity.exitCode != null && activity.exitCode !== 0)
+}
+function fileKey(path: string): string {
+  const normalized = path.replace(/\\/g, '/')
+  return /^[a-z]:\//i.test(normalized) ? normalized.toLowerCase() : normalized
+}
+function baseName(path: string): string {
+  return path.split(/[\\/]/).pop() || path
+}
+type ActivityCounts = { commands: number; files: number; tools: number; failed: number }
+function activityCounts(activities: Activity[]): ActivityCounts {
+  return {
+    commands: activities.filter((activity) => activity.kind === 'command').length,
+    files: new Set(activities.filter((activity) => activity.kind === 'file').map((activity) => fileKey(activity.text))).size,
+    tools: activities.filter((activity) => activity.kind === 'tool').length,
+    failed: activities.filter((activity) => activity.kind === 'command' && isFailedActivity(activity)).length
+  }
+}
+function describeActivityCounts(counts: ActivityCounts): string {
+  return [
+    counts.commands ? plural(counts.commands, 'command') : '',
+    counts.files ? plural(counts.files, 'file change', 'file changes') : '',
+    counts.tools ? plural(counts.tools, 'tool call') : ''
+  ].filter(Boolean).join(' · ')
+}
+function activityStatus(activity: Activity): { label: string; tone: 'neutral' | 'danger' } {
+  if (activity.exitCode != null) return { label: `exit ${activity.exitCode}`, tone: activity.exitCode === 0 ? 'neutral' : 'danger' }
+  if (activity.status === 'failed') return { label: 'failed', tone: 'danger' }
+  if (activity.status === 'unknown') return { label: 'unknown', tone: 'neutral' }
+  return { label: '', tone: 'neutral' }
+}
+function formatActivityDuration(value: number | null): string {
+  return value != null ? value < 1 ? `${Math.round(value * 1000)}ms` : `${value.toFixed(1)}s` : ''
+}
+type AgentStatusTone = 'neutral' | 'accent' | 'success' | 'warning' | 'danger'
+function agentStatus(state: string): { label: string; tone: AgentStatusTone; glyph: 'spinner' | 'dot' | 'question' } {
+  switch (state) {
+    case 'working': return { label: 'Working', tone: 'accent', glyph: 'spinner' }
+    case 'monitoring': return { label: 'Monitoring', tone: 'accent', glyph: 'dot' }
+    case 'done': return { label: 'Done', tone: 'success', glyph: 'dot' }
+    case 'active': return { label: 'Active', tone: 'success', glyph: 'dot' }
+    case 'blocked': return { label: 'Blocked', tone: 'warning', glyph: 'question' }
+    case 'waiting': return { label: 'Waiting for input', tone: 'warning', glyph: 'question' }
+    case 'permission': return { label: 'Needs permission', tone: 'warning', glyph: 'question' }
+    case 'unconfirmed': return { label: 'Couldn’t confirm', tone: 'warning', glyph: 'question' }
+    case 'failed':
+    case 'error': return { label: state === 'error' ? 'Error' : 'Failed', tone: 'danger', glyph: 'dot' }
+    case 'interrupted': return { label: 'Interrupted', tone: 'neutral', glyph: 'dot' }
+    case 'unverifiable': return { label: 'No recent update', tone: 'neutral', glyph: 'dot' }
+    case 'idle': return { label: 'Idle', tone: 'neutral', glyph: 'dot' }
+    case 'inactive': return { label: 'Inactive', tone: 'neutral', glyph: 'dot' }
+    default: return { label: state.charAt(0).toUpperCase() + state.slice(1), tone: 'neutral', glyph: 'dot' }
+  }
+}
+function AgentStatus({ state }: { state: string }) {
+  const status = agentStatus(state)
+  return <Row gap="xs" align="center">
+    {status.glyph === 'spinner'
+      ? <Spinner label={status.label} labelHidden />
+      : status.glyph === 'question'
+        ? <Text tone={status.tone} size="xs">?</Text>
+        : status.tone === 'neutral'
+          ? <Text muted size="xs">●</Text>
+          : <Text tone={status.tone} size="xs">●</Text>}
+    {status.tone === 'neutral' ? <Text size="xs">{status.label}</Text> : <Text tone={status.tone} size="xs">{status.label}</Text>}
+  </Row>
+}
 
 function TokenSummary({ input, cached, output, total }: { input: number | null | undefined; cached: number | null | undefined; output: number | null | undefined; total?: number | null }) {
   const cachePercent = input != null && input > 0 && cached != null ? ' (' + (cached / input * 100).toFixed(1) + '%)' : ''
@@ -280,6 +372,36 @@ function TokenSummary({ input, cached, output, total }: { input: number | null |
       <Stack gap="none"><Text muted size="xs">Uncached input</Text><Text size="sm" weight="medium">{formatCount(input != null && cached != null && cached <= input ? input - cached : null)}</Text></Stack>
       <Stack gap="none"><Text muted size="xs">Output tokens</Text><Text size="sm" weight="medium">{formatCount(output)}</Text></Stack>
   </Grid>
+}
+
+function ContextSummary({ input, capacity, percent }: { input: number | null | undefined; capacity: number | null | undefined; percent: string | null }) {
+  return <Stack gap="none">
+    <Text muted size="xs">Context · last request</Text>
+    <Text tone={contextTone(input, capacity)} size="sm" weight="semibold">{percent ?? 'Not available'}</Text>
+    {percent ? <Text muted size="xs">{formatCount(input)} / {formatCount(capacity)} tokens</Text> : null}
+  </Stack>
+}
+
+function UsageSummary({ input, cached, output, total, contextInput, contextCapacity, turns, messages, showTurns }: {
+  input: number | null | undefined
+  cached: number | null | undefined
+  output: number | null | undefined
+  total?: number | null
+  contextInput: number | null | undefined
+  contextCapacity: number | null | undefined
+  turns?: number | null
+  messages?: number | null
+  showTurns?: boolean
+}) {
+  const percent = formatContextPercent(contextInput, contextCapacity)
+  const withTurns = showTurns === true
+  return <Stack gap="sm">
+    {TokenSummary({ input, cached, output, total })}
+    <Grid columns={withTurns ? 2 : 1} gap="sm">
+      {ContextSummary({ input: contextInput, capacity: contextCapacity, percent })}
+      {withTurns ? <Stack gap="none"><Text muted size="xs">Turns / messages</Text><Text size="sm" weight="medium">{formatCount(turns)} / {formatCount(messages)}</Text></Stack> : null}
+    </Grid>
+  </Stack>
 }
 
 function ChangedFileRows({ files, stats }: { files: string[]; stats?: Record<string, { added: number; removed: number }> }) {
@@ -295,7 +417,7 @@ function ChangedFileRows({ files, stats }: { files: string[]; stats?: Record<str
         <Box minWidth={0}><Text muted size="xs" truncate>{directory}</Text></Box>
         <Box shrink={false}><Row gap="xs" align="center">
           {change && change.added > 0 ? <Text tone="success" size="xs">+{change.added}</Text> : null}
-          {change && change.removed > 0 ? <Text tone="danger" size="xs">-{change.removed}</Text> : null}
+          {change && change.removed > 0 ? <Text tone="danger" size="xs">−{change.removed}</Text> : null}
           {stats && !change ? <Text muted size="xs">—</Text> : null}
           {extension ? <Text muted size="xs">{extension}</Text> : null}
         </Row></Box>
@@ -309,43 +431,89 @@ function CopyIconButton({ copied, label, disabled, onPress }: { copied: boolean;
   return <IconButton icon={copied ? 'check' : 'copy'} label={text} tooltip={text} variant="ghost" size="xs" disabled={disabled} onPress={onPress} />
 }
 
-function CommandEntry({ activity, entryKey, sessionId }: { activity: Activity; entryKey: string; sessionId: string | null }) {
-  const selected = read(selectedActivity)?.key === entryKey
-  const detail = read(commandDetail)?.key === entryKey ? read(commandDetail) : null
+function ActivityOutput({ activity, entryKey, sessionId, title = 'Output', bodyTitle = title, emptyText, copyLabel = 'Copy output' }: { activity: Activity; entryKey: string; sessionId: string | null; title?: string; bodyTitle?: string; emptyText?: string; copyLabel?: string }) {
+  const inline = activity.output ?? null
+  const canFetch = !inline && activity.hasOutput === true && !!activity.itemId && !!sessionId
+  if (!inline && !canFetch) return emptyText ? <Text muted size="xs">{emptyText}</Text> : null
   const output = read(commandOutput)?.key === entryKey ? read(commandOutput) : null
-  const selection = { key: entryKey, activity, sessionId }
-  const status = activity.exitCode != null ? `exit ${activity.exitCode}` : activity.status === 'unknown' ? 'unknown' : activity.status === 'failed' ? 'failed' : ''
-  const duration = activity.duration != null ? activity.duration < 1 ? `${Math.round(activity.duration * 1000)}ms` : `${activity.duration.toFixed(1)}s` : ''
-  const command = detail?.command ?? activity.text
-  const formatted = output?.output ? formatJsonOutput(output.output, output.truncated) : null
+  const value = inline ?? output?.output ?? null
+  const truncated = inline ? activity.outputTruncated === true : output?.truncated ?? false
   const showRaw = read(rawOutput) === entryKey
   const copyStatus = read(textCopyStatus)
-  return <Stack gap="xs">
-    <List label="Command"><ListItem icon="terminal" onPress={() => { void selectCommand(entryKey, activity, sessionId) }}>
-      <Row gap="sm" align="center"><Box grow minWidth={0}><Text size="xs" truncate>{activity.text.replace(/\s+/g, ' ')}</Text></Box><Box shrink={false}><Row gap="xs"><Text tone={activity.exitCode != null && activity.exitCode !== 0 ? 'danger' : 'neutral'} size="xs">{status}</Text>{duration ? <Text muted size="xs">{duration}</Text> : null}</Row></Box></Row>
-    </ListItem></List>
-    {selected ? <Stack gap="xs">
-      <Row justify="between" align="center" gap="xs">
-        <Text muted size="xs" weight="semibold">Command</Text>
-        <CopyIconButton copied={copyStatus?.key === `${entryKey}:command` && !copyStatus.error} label="Copy command" disabled={detail?.loading || !command || command.length > 32000 || command.includes('\0')} onPress={() => void copyActivityText(entryKey, command, 'command')} />
-      </Row>
-      {detail?.loading ? <Spinner label="Loading command" /> : <CodeView code={command} wrap maxHeight="sm" />}
-      {copyStatus?.key === `${entryKey}:command` && copyStatus.error ? <Text tone="danger" size="xs">{copyStatus.message}</Text> : null}
-      {detail?.error ? <Text tone="danger" size="xs">{detail.error}</Text> : null}
-      {(detail?.truncated || (activity.truncated && !detail?.command)) && !detail?.loading ? <Text muted size="xs">Command preview truncated.</Text> : null}
-      {activity.hasOutput && activity.itemId && sessionId ? <Collapsible title={activity.status === 'failed' ? 'Output (non-zero exit)' : 'Output'} open={read(openOutput) === entryKey} onChange={(open) => { set(openOutput, open ? entryKey : null); if (open && !output?.loading && !output?.output) void loadCommandOutput(selection) }}>
-        <Stack gap="xs">{output?.loading ? <Spinner label="Loading output" /> : output?.error ? <Text tone="danger" size="xs">{output.error}</Text> : output?.output ? <Stack gap="xs">
-          <Row justify="between" align="center" gap="xs">
-            <Text muted size="xs" weight="semibold">Command output</Text>
-            <Row gap="xs" align="center">
-              {formatted ? <Button variant="ghost" size="xs" onPress={() => set(rawOutput, showRaw ? null : entryKey)}>{showRaw ? 'Format JSON' : 'Show raw'}</Button> : null}
-              <CopyIconButton copied={copyStatus?.key === `${entryKey}:output` && !copyStatus.error} label="Copy output" disabled={output.output.includes('\0')} onPress={() => void copyActivityText(entryKey, formatted && !showRaw ? formatted : output.output || '', 'output')} />
-            </Row>
+  const formatted = value && !inline ? formatJsonOutput(value, truncated) : null
+  const language = formatted ? 'json' : outputLanguage(activity, value)
+  const display = formatted && !showRaw ? formatted : value
+  const markdown = language === 'markdown' && !showRaw && Boolean(display)
+  const copyable = Boolean(value) && !value?.includes('\0')
+  return <Collapsible title={title} open={read(openOutput) === entryKey} onChange={(open) => {
+    set(openOutput, open ? entryKey : null)
+    if (open && canFetch && !output?.loading && !output?.output) void loadCommandOutput({ key: entryKey, activity, sessionId })
+  }}>
+    <Stack gap="xs">
+      {output?.loading ? <Spinner label={`Loading ${title.toLowerCase()}`} /> : output?.error ? <Text tone="danger" size="xs">{output.error}</Text> : value ? <Stack gap="xs">
+        <Row justify="between" align="center" gap="xs">
+          <Text muted size="xs" weight="semibold">{bodyTitle}</Text>
+          <Row gap="xs" align="center">
+            {formatted ? <Button variant="ghost" size="xs" onPress={() => set(rawOutput, showRaw ? null : entryKey)}>{showRaw ? 'Format JSON' : 'Show raw'}</Button> : null}
+            {language === 'markdown' ? <Button variant="ghost" size="xs" onPress={() => set(rawOutput, showRaw ? null : entryKey)}>{showRaw ? 'Render Markdown' : 'Show raw'}</Button> : null}
+            <CopyIconButton copied={copyStatus?.key === `${entryKey}:output` && !copyStatus.error} label={copyLabel} disabled={!copyable} onPress={() => void copyActivityText(entryKey, display || '', 'output')} />
           </Row>
-          <CodeView code={formatted && !showRaw ? formatted : output.output} language={formatted && !showRaw ? 'json' : undefined} wrap maxHeight="sm" />
-          {copyStatus?.key === `${entryKey}:output` && copyStatus.error ? <Text tone="danger" size="xs">{copyStatus.message}</Text> : null}
-        </Stack> : <Text muted size="xs">Output unavailable.</Text>}{output?.truncated ? <Text muted size="xs">Output truncated; copying uses the available text.</Text> : null}</Stack>
-      </Collapsible> : <Text muted size="xs">Output unavailable.</Text>}
+        </Row>
+        {markdown ? <Box maxHeight={320} scroll="y"><Markdown content={display || ''} /></Box> : <CodeView code={display || ''} language={language} wrap={language !== 'diff'} maxHeight="sm" />}
+        {copyStatus?.key === `${entryKey}:output` && copyStatus.error ? <Text tone="danger" size="xs">{copyStatus.message}</Text> : null}
+      </Stack> : <Text muted size="xs">Output unavailable</Text>}
+      {truncated ? <Text muted size="xs">Output truncated; copying uses the available text.</Text> : null}
+    </Stack>
+  </Collapsible>
+}
+
+function ActivityInput({ activity, entryKey }: { activity: Activity; entryKey: string }) {
+  const isCommand = activity.kind === 'command'
+  const detail = isCommand && read(commandDetail)?.key === entryKey ? read(commandDetail) : null
+  const loading = Boolean(detail?.loading)
+  const value = isCommand ? detail?.command ?? activity.text : activity.text
+  const label = isCommand ? 'Command' : activity.kind === 'file' ? 'Path' : activity.name ? `${activity.name} input` : 'Input'
+  const copyLabel = isCommand ? 'Copy command' : activity.kind === 'file' ? 'Copy path' : 'Copy input'
+  const copyStatus = read(textCopyStatus)
+  const disabled = loading || !value || value.length > 32000 || value.includes('\0')
+  return <Stack gap="xs">
+    <Row justify="between" align="center" gap="xs">
+      <Text muted size="xs" weight="semibold">{label}</Text>
+      <CopyIconButton copied={copyStatus?.key === `${entryKey}:input` && !copyStatus.error} label={copyLabel} disabled={disabled} onPress={() => void copyActivityText(entryKey, value, 'input')} />
+    </Row>
+    {loading ? <Spinner label="Loading command" /> : value ? <CodeView code={value} wrap maxHeight="sm" /> : <Text muted size="xs">Input unavailable</Text>}
+    {copyStatus?.key === `${entryKey}:input` && copyStatus.error ? <Text tone="danger" size="xs">{copyStatus.message}</Text> : null}
+    {isCommand && detail?.error ? <Text tone="danger" size="xs">{detail.error}</Text> : null}
+    {isCommand && (detail?.truncated || (activity.truncated && !detail?.command)) && !loading ? <Text muted size="xs">Command preview truncated</Text> : null}
+  </Stack>
+}
+
+function ActivityEntry({ activity, entryKey, sessionId }: { activity: Activity; entryKey: string; sessionId: string | null }) {
+  const open = read(selectedActivity)?.key === entryKey
+  const status = activityStatus(activity)
+  const duration = formatActivityDuration(activity.duration)
+  const isCommand = activity.kind === 'command'
+  const isTool = activity.kind === 'tool'
+  const label = isCommand ? 'Commands' : isTool ? 'Tool calls' : 'File changes'
+  const icon = isCommand ? 'terminal' : isTool ? 'agent' : 'file-text'
+  const name = baseName(activity.text)
+  const primary = isCommand ? activity.text.replace(/\s+/g, ' ') : isTool ? activity.text || activity.name || 'Tool call' : `Edited ${name}`
+  return <Stack gap="xs">
+    <List label={label}><ListItem icon={icon} onPress={() => { void toggleActivity(entryKey, activity, sessionId) }}>
+      <Row gap="sm" align="center">
+        <Box grow minWidth={0}><Text size="xs" truncate>{primary}</Text></Box>
+        <Box shrink={false}><Row gap="xs" align="center">
+          {isTool && activity.text && activity.name ? <Text muted size="xs">{activity.name}</Text> : null}
+          {activity.kind === 'file' && activity.stats && activity.stats.added > 0 ? <Text tone="success" size="xs">+{activity.stats.added}</Text> : null}
+          {activity.kind === 'file' && activity.stats && activity.stats.removed > 0 ? <Text tone="danger" size="xs">−{activity.stats.removed}</Text> : null}
+          {status.label ? <Text tone={status.tone} size="xs">{status.label}</Text> : null}
+          {duration ? <Text muted size="xs">{duration}</Text> : null}
+        </Row></Box>
+      </Row>
+    </ListItem></List>
+    {open ? <Stack gap="sm">
+      {ActivityInput({ activity, entryKey })}
+      {ActivityOutput({ activity, entryKey, sessionId, title: isCommand || isTool ? 'Output' : 'Diff', bodyTitle: isCommand ? 'Command output' : isTool ? 'Tool output' : 'File diff', copyLabel: isCommand || isTool ? 'Copy output' : 'Copy diff', emptyText: isCommand || isTool ? 'Output unavailable' : 'Diff unavailable' })}
     </Stack> : null}
   </Stack>
 }
@@ -415,11 +583,17 @@ export default function Panel() {
         const sessionEdits = usage?.sessionActivity?.recordedEdits ?? {}
         const completeSessionEdits = sessionFiles.length > 0 && sessionFiles.every((path) => sessionEdits[path] != null)
         const recordedTotals = sessionFiles.reduce((total, path) => ({ added: total.added + (sessionEdits[path]?.added ?? 0), removed: total.removed + (sessionEdits[path]?.removed ?? 0) }), { added: 0, removed: 0 })
-        const statusTone = agent.state === 'working' ? 'accent' : agent.state === 'done' ? 'success' : agent.state === 'blocked' ? 'danger' : agent.state === 'waiting' ? 'warning' : 'neutral'
+        const turnCount = turns?.length ?? 0
+        const turnCountLabel = `${turnCount} ${turnCount === 1 ? 'turn' : 'turns'}`
+        const conversationTitle = partial
+          ? `Conversation · ${data.partialTruncated ? `latest ${turnCountLabel}` : turnCountLabel}`
+          : usage?.historyTruncated
+            ? `Conversation · latest ${turnCount} of ${usage.turns} ${usage.turns === 1 ? 'turn' : 'turns'}`
+            : `Conversation · ${turnCountLabel}`
         return (
           <Box border radius="md" padding="sm">
             <Stack gap="sm">
-            <Row gap="xs" align="center"><Box grow minWidth={0}><Collapsible title={session?.title || agent.title || agent.agent || 'Agent'} description={agent.agent || 'Agent'} open={read(openSession) === sessionKey} onChange={(open) => { set(openSession, open ? sessionKey : null); if (remote && open && agent.sessionId) void readRemote(agent.sessionId) }} /></Box><Box shrink={false}><Text tone={statusTone} size="xs">● {agent.state.charAt(0).toUpperCase() + agent.state.slice(1)}</Text></Box></Row>
+            <Row gap="xs" align="center"><Box grow minWidth={0}><Collapsible title={session?.title || agent.title || agent.agent || 'Agent'} description={agent.agent || 'Agent'} open={read(openSession) === sessionKey} onChange={(open) => { set(openSession, open ? sessionKey : null); if (remote && open && agent.sessionId) void readRemote(agent.sessionId) }} /></Box><Box shrink={false}>{AgentStatus({ state: agent.state })}</Box></Row>
               {read(openSession) === sessionKey ? (
               <Stack gap="md">
               {remote && !usage ? <Text muted size="xs">Remote details unavailable. The remote computer needs the approved development plugin.</Text> : null}
@@ -438,17 +612,13 @@ export default function Panel() {
 
               <Box background="muted" radius="sm" padding="sm">
                 <Stack gap="sm">
-                  {TokenSummary({ input: tokens?.inputTokens, cached: tokens?.cachedTokens, output: tokens?.outputTokens, total: tokens?.totalTokens ?? session?.totalTokens })}
-                  <Grid columns={2} gap="sm">
-                    <Stack gap="none"><Text muted size="xs">Context · last request</Text><Text tone={contextTone(usage?.context?.input, usage?.context?.capacity)} size="sm" weight="semibold">{usage?.context ? `${(usage.context.input / usage.context.capacity * 100).toFixed(1)}%` : 'Not available'}</Text>{usage?.context ? <Text muted size="xs">{formatCount(usage.context.input)} / {formatCount(usage.context.capacity)} tokens</Text> : null}</Stack>
-                    <Stack gap="none"><Text muted size="xs">Turns / messages</Text><Text size="sm" weight="medium">{formatCount(usage?.turns)} / {formatCount(session?.messageCount)}</Text></Stack>
-                  </Grid>
+                  {UsageSummary({ input: tokens?.inputTokens, cached: tokens?.cachedTokens, output: tokens?.outputTokens, total: tokens?.totalTokens ?? session?.totalTokens, contextInput: usage?.context?.input, contextCapacity: usage?.context?.capacity, turns: usage?.turns, messages: session?.messageCount, showTurns: true })}
                   {usage?.sessionActivity ? <Stack gap="xs">
                     <Separator />
                     <Text size="xs" weight="semibold">Session activity</Text>
                     {usage.sessionActivity.failedCommands ? <Stack gap="xs">
                       <Row><Button variant="ghost" tone="danger" size="xs" icon={read(openFailed) === sessionKey ? 'collapse' : 'expand'} onPress={() => set(openFailed, read(openFailed) === sessionKey ? null : sessionKey)}>Non-zero exits · {usage.sessionActivity.failedCommands}</Button></Row>
-                      {read(openFailed) === sessionKey ? <Box maxHeight={220} scroll="y"><Stack gap="xs">{(usage.sessionActivity.failedActivities ?? []).map((activity, index) => CommandEntry({ activity, entryKey: `${sessionKey}:nonzero:${index}`, sessionId: agent.sessionId || null }))}</Stack></Box> : null}
+                      {read(openFailed) === sessionKey ? <Box maxHeight={220} scroll="y"><Stack gap="xs">{(usage.sessionActivity.failedActivities ?? []).map((activity, index) => ActivityEntry({ activity, entryKey: `${sessionKey}:nonzero:${index}`, sessionId: agent.sessionId || null }))}</Stack></Box> : null}
                     </Stack> : null}
                     <Grid columns={2} gap="sm">
                       <Stack gap="none"><Text muted size="xs">LLM requests</Text><Text size="sm" weight="medium">{formatCount(usage.sessionActivity.llmRequests)}</Text></Stack>
@@ -459,8 +629,8 @@ export default function Panel() {
                       {usage.sessionActivity.models.length ? <Row gap="xs" wrap>{usage.sessionActivity.models.map((model) => <Badge>{model}</Badge>)}</Row> : <Text muted size="xs">—</Text>}
                     </Stack>
                     <Stack gap="xs">
-                      <Text muted size="xs">Tools · {usage.sessionActivity.tools.reduce((total, tool) => total + tool.count, 0)} calls</Text>
-                      {usage.sessionActivity.tools.length ? <Row gap="xs" wrap>{usage.sessionActivity.tools.map((tool) => <Badge>{`${tool.name}  ${formatCount(tool.count)}`}</Badge>)}</Row> : <Text muted size="xs">—</Text>}
+                      <Text muted size="xs">Tools · {plural(usage.sessionActivity.tools.reduce((total, tool) => total + tool.count, 0), 'call')}</Text>
+                      {usage.sessionActivity.tools.length ? <Row gap="xs" wrap>{usage.sessionActivity.tools.map((tool) => <Badge>{`${tool.name} ×${formatCount(tool.count)}`}</Badge>)}</Row> : <Text muted size="xs">—</Text>}
                     </Stack>
                     <Stack gap="xs">
                       <Text muted size="xs">Skills · {usage.sessionActivity.skills.length}</Text>
@@ -474,7 +644,7 @@ export default function Panel() {
                 </Stack>
               </Box>
               {turns ? (
-                <Collapsible title={partial ? (data.partialTruncated ? 'Conversation · latest entries' : 'Conversation') : usage?.historyTruncated ? `Conversation · latest ${turns.length} of ${usage.turns} turns` : `Conversation · ${turns.length} turns`} open={read(openConversation) === sessionKey} onChange={(open) => set(openConversation, open ? sessionKey : null)}>
+                <Collapsible title={conversationTitle} open={read(openConversation) === sessionKey} onChange={(open) => set(openConversation, open ? sessionKey : null)}>
                   {read(openConversation) === sessionKey ? (
                   <Stack gap="md">
                     {turns.map((turn) => {
@@ -484,20 +654,20 @@ export default function Panel() {
                       const output = sum('output')
                       const lastInput = turn.requests.length ? turn.requests[turn.requests.length - 1].input : null
                       const contextCapacity = turn.contextWindow != null && turn.contextWindow > 0 ? turn.contextWindow : null
-                      const contextPercent = lastInput != null && contextCapacity != null ? (lastInput / contextCapacity * 100).toFixed(1) + '%' : null
+                      const contextPercent = formatContextPercent(lastInput, contextCapacity)
                       const uncached = input != null && cached != null && cached <= input ? input - cached : null
                       const toolCounts = new Map<string, number>()
                       for (const tool of turn.tools) toolCounts.set(tool.name, (toolCounts.get(tool.name) ?? 0) + 1)
                       const uniqueSkills = [...new Set(turn.skills)]
                       const activityGroups = turn.activityGroups
+                      const turnKey = `${sessionKey}:${turn.id}`
                       const allActivities = activityGroups.flatMap((group) => group.activities)
-                      const totalCommands = allActivities.filter((activity) => activity.kind === 'command').length
-                      const totalFiles = allActivities.filter((activity) => activity.kind === 'file').length
-                      const totalTools = allActivities.filter((activity) => activity.kind === 'tool').length
-                      const failedCommands = allActivities.filter((activity) => activity.kind === 'command' && activity.status === 'failed').length
-                      const fileNames = turn.files.slice(0, 2).map((path) => path.split(/[\\/]/).pop() || path)
+                      const counts = activityCounts(allActivities)
+                      const failedCommands = counts.failed
+                      const activitySummary = describeActivityCounts(counts)
+                      const fileNames = turn.files.slice(0, 2).map(baseName)
                       const extraFiles = turn.files.length - fileNames.length
-                      const started = turn.startedAt != null && Number.isFinite(turn.startedAt) ? new Date(turn.startedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : null
+                      const started = turn.startedAt != null && Number.isFinite(turn.startedAt) ? formatDate(turn.startedAt) : null
                       const completeFileStats = turn.files.every((path) => turn.fileStats[path] != null)
                       const fileTotals = turn.files.reduce((total, path) => ({ added: total.added + (turn.fileStats[path]?.added ?? 0), removed: total.removed + (turn.fileStats[path]?.removed ?? 0) }), { added: 0, removed: 0 })
                       return (
@@ -505,80 +675,71 @@ export default function Panel() {
                       <Stack gap="sm">
                           <Text size="sm" truncate>{`You · ${turn.request || 'Request unavailable'}`}</Text>
                           <Text size="sm" truncate>{`Agent · ${turn.response || 'Response pending or unavailable'}`}</Text>
-                        {!partial ? <Text muted size="xs">{`${started ? started + ' · ' : ''}${turn.llmRequests} requests · ${turn.tools.length} tools · ${turn.files.length} files · ${uniqueSkills.length} skills`}</Text> : <Text muted size="xs">Detailed activity unavailable</Text>}
-                        {!partial ? <Row gap="xs" wrap><Text muted size="xs">{`${formatCount(uncached)} uncached in · ${formatCount(output)} out ·`}</Text><Text tone={contextTone(lastInput, contextCapacity)} size="xs">{`Context ${contextPercent ?? '—'}`}</Text></Row> : null}
+                        {!partial ? <Text muted size="xs">{`${started ? started + ' · ' : ''}${plural(turn.llmRequests, 'request')} · ${plural(turn.tools.length, 'tool')} · ${plural(turn.files.length, 'file')} · ${plural(uniqueSkills.length, 'skill')}`}</Text> : <Text muted size="xs">Detailed activity unavailable</Text>}
+                        {!partial ? <Row gap="xs" wrap><Text muted size="xs">{`${formatMetric(uncached)} uncached in · ${formatMetric(output)} out ·`}</Text><Text tone={contextTone(lastInput, contextCapacity)} size="xs">{`Context ${contextPercent ?? '—'}`}</Text></Row> : null}
                         {fileNames.length || failedCommands ? <Row gap="xs" align="center" wrap>
-                          {fileNames.length ? <Text muted size="xs">{fileNames.join(' · ')}{extraFiles ? ` · +${extraFiles} files` : ''}</Text> : null}
-                          {failedCommands ? <Text tone="danger" size="xs">{failedCommands} non-zero {failedCommands === 1 ? 'exit' : 'exits'}</Text> : null}
+                          {fileNames.length ? <Text muted size="xs">{fileNames.join(' · ')}{extraFiles ? ` · +${extraFiles} ${extraFiles === 1 ? 'file' : 'files'}` : ''}</Text> : null}
+                          {failedCommands ? <Text tone="danger" size="xs">{plural(failedCommands, 'non-zero exit', 'non-zero exits')}</Text> : null}
                         </Row> : null}
-                        <Collapsible title="Details" open={read(openDetails) === `${sessionKey}:${turn.id}`} onChange={(open) => set(openDetails, open ? `${sessionKey}:${turn.id}` : null)}>
-                        {read(openDetails) === `${sessionKey}:${turn.id}` ? (
-                        partial ? <Stack gap="sm"><Markdown content={(turn.request || 'Request unavailable').slice(0, 12000)} /><Markdown content={(turn.response || 'Response unavailable').slice(0, 12000)} /></Stack> : <Stack gap="sm">
+                        <Collapsible title="Details" open={read(openDetails) === turnKey} onChange={(open) => set(openDetails, open ? turnKey : null)}>
+                        {read(openDetails) === turnKey ? (
+                        <Stack gap="sm">
+                          <Stack gap="xs">
+                            <Text muted size="xs" weight="semibold">You</Text>
+                            <Markdown content={(turn.request || 'Request unavailable').slice(0, 12000)} />
+                            <Text muted size="xs" weight="semibold">Agent</Text>
+                            <Markdown content={(turn.response || 'Response unavailable').slice(0, 12000)} />
+                          </Stack>
+                          {!partial ? <Stack gap="sm">
                           <Separator />
+                          <Box background="muted" radius="sm" padding="sm">
+                            {UsageSummary({ input, cached, output, contextInput: lastInput, contextCapacity })}
+                          </Box>
                           <Stack gap="sm">
                             <Row justify="between" align="center" gap="xs" wrap>
-                              <Text muted size="xs" weight="semibold">ACTIVITY</Text>
-                              <Text size="xs" weight="medium">{turn.llmRequests} LLM requests</Text>
+                              <Text muted size="xs" weight="semibold">Turn activity</Text>
+                              <Text size="xs" weight="medium">{turn.llmRequests} LLM {turn.llmRequests === 1 ? 'request' : 'requests'}</Text>
                             </Row>
                             <Stack gap="xs">
-                              <Text muted size="xs">{toolCounts.size ? `Tools · ${toolCounts.size} types / ${turn.tools.length} calls` : 'Tools · —'}</Text>
-                              {toolCounts.size ? <Row gap="xs" wrap>{[...toolCounts].map(([name, count]) => <Badge>{`${name} ×${count}`}</Badge>)}</Row> : null}
+                              <Text muted size="xs">Tools · {plural(turn.tools.length, 'call')}</Text>
+                              {toolCounts.size ? <Row gap="xs" wrap>{[...toolCounts].map(([name, count]) => <Badge>{`${name} ×${formatCount(count)}`}</Badge>)}</Row> : <Text muted size="xs">—</Text>}
                             </Stack>
                             <Stack gap="xs">
-                              <Text muted size="xs">{uniqueSkills.length ? `Skills · ${uniqueSkills.length}` : 'Skills · —'}</Text>
-                              {uniqueSkills.length ? <Row gap="xs" wrap>{uniqueSkills.map((skill) => <Badge>{skill}</Badge>)}</Row> : null}
+                              <Text muted size="xs">Skills · {uniqueSkills.length}</Text>
+                              {uniqueSkills.length ? <Row gap="xs" wrap>{uniqueSkills.map((skill) => <Badge>{skill}</Badge>)}</Row> : <Text muted size="xs">—</Text>}
                             </Stack>
                           </Stack>
-                          <Box background="muted" radius="sm" padding="sm">
-                            <Stack gap="sm">
-                              {TokenSummary({ input, cached, output })}
-                              <Stack gap="none">
-                                <Text muted size="xs">Context window · last request</Text>
-                                <Text tone={contextTone(lastInput, contextCapacity)} size="sm" weight="medium">{lastInput != null && contextCapacity != null ? `${formatCount(lastInput)} / ${formatCount(contextCapacity)} tokens · ${contextPercent}` : 'Not available'}</Text>
-                              </Stack>
-                            </Stack>
-                          </Box>
-                          {activityGroups.length ? <Collapsible title={`Activity · ${[
-                            `${totalCommands} ${totalCommands === 1 ? 'command' : 'commands'}`,
-                            `${totalFiles} file ${totalFiles === 1 ? 'change' : 'changes'}`,
-                            totalTools ? `${totalTools} other tool ${totalTools === 1 ? 'call' : 'calls'}` : '',
-                            failedCommands ? `${failedCommands} non-zero ${failedCommands === 1 ? 'exit' : 'exits'}` : ''
-                          ].filter(Boolean).join(' · ')}`}>
-                            <Stack gap="sm">{activityGroups.map((group, groupIndex) => {
-                              const files = group.activities.filter((activity) => activity.kind === 'file').length
-                              const commands = group.activities.filter((activity) => activity.kind === 'command').length
-                              const tools = group.activities.filter((activity) => activity.kind === 'tool').length
-                              const failed = group.activities.filter((activity) => activity.kind === 'command' && activity.status === 'failed').length
-                              const summary = [commands ? `${commands} ${commands === 1 ? 'command' : 'commands'}` : '', files ? `${files} file ${files === 1 ? 'change' : 'changes'}` : '', tools ? `${tools} other tool ${tools === 1 ? 'call' : 'calls'}` : ''].filter(Boolean).join(' · ')
+                          {activitySummary ? <Stack gap="xs">
+                            <Row gap="sm" align="center">
+                              <Box grow minWidth={0}><Collapsible title={`Activity · ${activitySummary}`} open={read(openTurnActivity) === turnKey} onChange={(open) => set(openTurnActivity, open ? turnKey : null)} /></Box>
+                              {failedCommands ? <Box shrink={false}><Text tone="danger" size="xs">{plural(failedCommands, 'non-zero exit', 'non-zero exits')}</Text></Box> : null}
+                            </Row>
+                            {read(openTurnActivity) === turnKey && activityGroups.length ? <Stack gap="sm">{activityGroups.map((group, groupIndex) => {
+                              const counts = activityCounts(group.activities)
+                              const summary = describeActivityCounts(counts)
                               return <Stack gap="xs">
-                                <Row gap="xs" wrap><Text muted size="xs" weight="medium">{group.name}{summary ? ` · ${summary}` : ' · No recorded activity'}</Text>{failed ? <Text tone="danger" size="xs">{failed} non-zero {failed === 1 ? 'exit' : 'exits'}</Text> : null}</Row>
+                                <Row gap="xs" wrap><Text muted size="xs" weight="semibold">{group.name}{summary ? ` · ${summary}` : ' · No recorded activity'}</Text>{counts.failed ? <Text tone="danger" size="xs">{plural(counts.failed, 'non-zero exit', 'non-zero exits')}</Text> : null}</Row>
                                 <Stack gap="xs">{group.activities.map((activity, activityIndex) => {
                                   const key = `${turn.id}:${groupIndex}:${activityIndex}`
-                                  if (activity.kind === 'command') return CommandEntry({ activity, entryKey: key, sessionId: agent.sessionId || null })
-                                  if (activity.kind === 'tool') {
-                                    const status = activity.status === 'failed' ? ' · failed' : activity.status === 'unknown' ? ' · unknown' : ''
-                                    return <List label="Tool calls"><ListItem icon="agent" title={activity.text || activity.name || 'Tool call'} description={activity.text ? `${activity.name ?? 'Tool'}${status}` : undefined} /></List>
-                                  }
-                                  const name = activity.text.split(/[\\/]/).pop() || activity.text
-                                  return <Stack gap="xs"><List label="File changes"><ListItem icon="file-text" title={`Edited ${name}`} description={activity.stats ? `+${activity.stats.added} −${activity.stats.removed}` : undefined} onPress={() => set(selectedActivity, read(selectedActivity)?.key === key ? null : { key, activity, sessionId: agent.sessionId || null })} /></List>{read(selectedActivity)?.key === key ? <CodeView code={activity.text} label="File path" wrap maxHeight="sm" /> : null}</Stack>
+                                  return ActivityEntry({ activity, entryKey: key, sessionId: agent.sessionId || null })
                                 })}</Stack>
-
                               </Stack>
-                            })}</Stack>
-                          </Collapsible> : null}
-                          {turn.files.length ? <Collapsible title={`Changed files · ${turn.files.length}`}>
+                            })}</Stack> : null}
+                          </Stack> : <Text muted size="xs">Activity · No recorded activity</Text>}
+                          {turn.files.length ? <Collapsible title={`Changed files · ${turn.files.length}`} open={read(openTurnFiles) === turnKey} onChange={(open) => set(openTurnFiles, open ? turnKey : null)}>
                             <Stack gap="xs">
                               <Box border background="muted" radius="md" padding="sm">
                                 <Row gap="xs" wrap>
                                   <Text muted size="xs">{turn.files.length} changed {turn.files.length === 1 ? 'file' : 'files'}</Text>
                                   {completeFileStats && fileTotals.added > 0 ? <Text tone="success" size="xs">+{fileTotals.added}</Text> : null}
-                                  {completeFileStats && fileTotals.removed > 0 ? <Text tone="danger" size="xs">-{fileTotals.removed}</Text> : null}
+                                  {completeFileStats && fileTotals.removed > 0 ? <Text tone="danger" size="xs">−{fileTotals.removed}</Text> : null}
                                 </Row>
                                 {ChangedFileRows({ files: turn.files, stats: turn.fileStats })}
                               </Box>
                               <Text muted size="xs">Line counts are summed from recorded patches and may not reflect the final diff.</Text>
                             </Stack>
-                          </Collapsible> : <Text muted size="xs">Changed files · 0</Text>}
+                          </Collapsible> : <Text muted size="xs">Changed files · 0 recorded</Text>}
+                        </Stack> : null}
                         </Stack>
                         ) : null}
                         </Collapsible>

@@ -31,22 +31,22 @@ test('Negative Case: failed command shows output only after it is expanded', asy
   await view.press({ type: 'Button', text: /Non-zero exits.*1/ })
   await view.press({ type: 'ListItem', text: /echo hello/ })
   assert.ok(view.find({ type: 'CodeView', text: /echo hello/ }))
-  assert.ok(view.find({ type: 'Collapsible', label: 'Output (non-zero exit)' }))
-  await view.toggle({ type: 'Collapsible', label: 'Output (non-zero exit)' })
+  assert.ok(view.find({ type: 'Collapsible', label: 'Output' }))
+  await view.toggle({ type: 'Collapsible', label: 'Output' })
   assert.ok(view.find({ type: 'CodeView', text: /error details/ }))
   await view.press({ type: 'Button', text: /Non-zero exits.*1/ })
-  await view.toggle({ type: 'Collapsible', label: 'Conversation · 1 turns' })
-  assert.ok(view.find({ type: 'Text', text: /a\.ts · b\.ts · \+1 files/ }))
+  await view.toggle({ type: 'Collapsible', label: 'Conversation · 1 turn' })
+  assert.ok(view.find({ type: 'Text', text: /a\.ts · b\.ts · \+1 file/ }))
   assert.ok(view.find({ type: 'Text', text: '1 non-zero exit' }))
-  assert.ok(view.find({ type: 'Text', text: /requests · 0 tools · 3 files/ }))
+  assert.ok(view.find({ type: 'Text', text: /request · 0 tools · 3 files/ }))
   await view.toggle({ type: 'Collapsible', label: 'Details' })
-  await view.toggle({ type: 'Collapsible', label: 'Activity · 1 command · 0 file changes · 1 non-zero exit' })
+  await view.toggle({ type: 'Collapsible', label: 'Activity · 1 command' })
   assert.equal(view.find({ type: 'Collapsible', label: /Commands ·/ }), null)
   await view.press({ type: 'ListItem', text: /echo hello/ })
   assert.ok(view.find({ type: 'CodeView', text: /echo hello/ }))
   assert.equal(view.find({ type: 'CodeView', text: /error details/ }), null)
   assert.equal(host.callsOf('plugin.request').filter((call) => (call as { name?: string }).name === 'command.output').length, 1)
-  await view.toggle({ type: 'Collapsible', label: 'Output (non-zero exit)' })
+  await view.toggle({ type: 'Collapsible', label: 'Output' })
   assert.ok(view.find({ type: 'CodeView', text: /error details/ }))
   assert.ok(view.find({ type: 'Text', text: 'Output truncated; copying uses the available text.' }))
   assert.deepEqual(view.errors, [])
@@ -78,7 +78,8 @@ test('Positive Case: context thresholds use warning and danger tones', async () 
   for (const [input, expected] of [[74, 'neutral'], [75, 'warning'], [90, 'danger']] as const) {
     const host = mockHost({ results: { 'agents.list': { agents: [{ agent: 'codex', terminalId: null, sessionId: 'session', title: 'Threshold test', state: 'working', stateStartedAt: 0 }] } }, requests: { 'sessions.list': { sessions: [], truncated: false }, 'session.metrics': { turns: 0, tokenUsage: null, context: { input, capacity: 100 }, sessionActivity: { tools: [], skills: [], failedCommands: 0, failedActivities: [], models: [], llmRequests: 0, files: [], recordedEdits: {}, durationMs: null }, history: [], historyTruncated: false } } })
     const view = await mount(panel, { host })
-    assert.equal(view.find({ type: 'Text', text: '● Working' })?.props.tone, 'accent')
+    assert.equal(view.find({ type: 'Text', text: 'Working' })?.props.tone, 'accent')
+    assert.ok(view.find({ type: 'Spinner', label: 'Working' }))
     await view.toggle({ type: 'Collapsible', text: /Threshold test/ })
     assert.equal(view.find({ type: 'Text', text: `${input}.0%` })?.props.tone, expected)
     assert.deepEqual(view.errors, [])
@@ -86,6 +87,20 @@ test('Positive Case: context thresholds use warning and danger tones', async () 
   }
 })
 
+
+test('Positive Case: blocked and waiting use attention tone instead of failure', async () => {
+  for (const [state, label] of [['blocked', 'Blocked'], ['waiting', 'Waiting for input']] as const) {
+    const host = mockHost({ results: { 'agents.list': { agents: [{ agent: 'codex', terminalId: null, sessionId: 'status-session', title: 'Status test', state, stateStartedAt: 0 }] } }, requests: {
+      'sessions.list': { sessions: [], truncated: false },
+      'session.metrics': null
+    } })
+    const view = await mount(panel, { host })
+    assert.equal(view.find({ type: 'Text', text: label })?.props.tone, 'warning')
+    assert.equal(view.find({ type: 'Text', text: '?' })?.props.tone, 'warning')
+    assert.deepEqual(view.errors, [])
+    await view.unmount()
+  }
+})
 
 test('Positive Case: output copy follows the visible formatted or raw text', async () => {
   const raw = '{"id":9007199254740993,"text":"a  b"}'
@@ -100,7 +115,7 @@ test('Positive Case: output copy follows the visible formatted or raw text', asy
   await view.toggle({ type: 'Collapsible', text: /JSON test/ })
   await view.press({ type: 'Button', text: /Non-zero exits/ })
   await view.press({ type: 'ListItem', text: /test/ })
-  await view.toggle({ type: 'Collapsible', label: 'Output (non-zero exit)' })
+  await view.toggle({ type: 'Collapsible', label: 'Output' })
   const formatted = view.find({ type: 'CodeView', text: /9007199254740993/ })
   assert.equal(formatted?.props.code, formattedText)
   assert.equal(formatted?.props.language, 'json')
@@ -128,7 +143,7 @@ test('Positive Case: remote source displays selected workspace conversation', as
   await view.select({ type: 'Select', label: 'Source' }, '11111111-1111-1111-1111-111111111111')
   await view.select({ type: 'Select', label: 'Workspace' }, 'workspace-1')
   await view.toggle({ type: 'Collapsible', label: 'Remote session' })
-  await view.toggle({ type: 'Collapsible', label: 'Conversation · 1 turns' })
+  await view.toggle({ type: 'Collapsible', label: 'Conversation · 1 turn' })
   assert.ok(view.find({ type: 'Text', text: /Remote hello/ }))
   await view.toggle({ type: 'Collapsible', label: 'Details' })
   assert.ok(view.find({ type: 'Text', text: /Remote hello/ }))
@@ -163,7 +178,7 @@ test('Negative Case: remote preview remains readable when detailed metrics are u
   await view.select({ type: 'Select', label: 'Source' }, '11111111-1111-1111-1111-111111111111')
   await view.select({ type: 'Select', label: 'Workspace' }, 'workspace-1')
   await view.toggle({ type: 'Collapsible', label: 'Remote session' })
-  await view.toggle({ type: 'Collapsible', label: 'Conversation · latest entries' })
+  await view.toggle({ type: 'Collapsible', label: 'Conversation · latest 1 turn' })
   assert.ok(view.find({ type: 'Text', text: /Fallback request/ }))
   assert.ok(view.find({ type: 'Text', text: 'Detailed activity unavailable' }))
   await view.toggle({ type: 'Collapsible', label: 'Details' })
@@ -192,11 +207,42 @@ test('Positive Case: tool activities and empty groups both stay in the timeline'
   } })
   const view = await mount(panel, { host })
   await view.toggle({ type: 'Collapsible', text: /Skill session/ })
-  await view.toggle({ type: 'Collapsible', label: 'Conversation · 1 turns' })
+  await view.toggle({ type: 'Collapsible', label: 'Conversation · 1 turn' })
   await view.toggle({ type: 'Collapsible', label: 'Details' })
-  await view.toggle({ type: 'Collapsible', label: 'Activity · 0 commands · 0 file changes · 1 other tool call' })
+  await view.toggle({ type: 'Collapsible', label: 'Activity · 1 tool call' })
   assert.ok(view.find({ type: 'ListItem', text: /C:\/project\/contact\.jpg/ }))
   assert.ok(view.find({ type: 'Text', text: 'skill · No recorded activity' }))
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('Positive Case: activity rows keep failed status and count unique files', async () => {
+  const host = mockHost({ results: { 'agents.list': { agents: [{ agent: 'opencode2', terminalId: null, sessionId: 'ses_activity', title: 'Activity edge', state: 'done', stateStartedAt: 0 }] } }, requests: {
+    'sessions.list': { sessions: [], truncated: false },
+    'command.output': { output: '# Notes\n\nHello', truncated: false },
+    'session.metrics': { turns: 1, tokenUsage: null, context: null, sessionActivity: { tools: [], skills: [], failedCommands: 0, failedActivities: [], models: [], llmRequests: 1, files: ['src/a.ts'], recordedEdits: { 'src/a.ts': { added: 1, removed: 0 } }, durationMs: null }, historyTruncated: false, history: [{ id: 'turn-activity', startedAt: 1, request: 'Check activity', response: 'Done', llmRequests: 1, contextWindow: null, requests: [], tools: [], files: ['src/a.ts'], fileStats: { 'src/a.ts': { added: 1, removed: 0 } }, skills: [], activities: [], activityGroups: [{ name: 'exec', activities: [
+      { kind: 'command', text: 'echo ok', status: 'success', exitCode: 0, duration: 0.1, itemId: null, hasOutput: false, stats: null },
+      { kind: 'tool', name: 'read', text: 'README.md', status: 'failed', exitCode: null, duration: null, itemId: 'tool-1', hasOutput: true, stats: null },
+      { kind: 'file', text: 'src/a.ts', status: 'failed', exitCode: null, duration: null, stats: null },
+      { kind: 'file', text: 'src/a.ts', status: 'success', exitCode: null, duration: null, stats: { added: 1, removed: 0 }, output: '*** Begin Patch\n*** Update File: src/a.ts\n@@\n-old\n+new\n*** End Patch', outputTruncated: false, hasOutput: true }
+    ] }] }] }
+  } })
+  const view = await mount(panel, { host })
+  await view.toggle({ type: 'Collapsible', text: /Activity edge/ })
+  await view.toggle({ type: 'Collapsible', label: 'Conversation · 1 turn' })
+  await view.toggle({ type: 'Collapsible', label: 'Details' })
+  await view.toggle({ type: 'Collapsible', label: 'Activity · 1 command · 1 file change · 1 tool call' })
+  assert.ok(view.find({ type: 'Text', text: 'README.md' }))
+  assert.ok(view.find({ type: 'Text', text: 'read' }))
+  assert.ok(view.find({ type: 'Text', text: 'failed' }))
+  assert.equal(view.find({ type: 'Text', text: '−0' }), null)
+  await view.press({ type: 'ListItem', text: /Edited a\.ts \+ 1/ })
+  await view.toggle({ type: 'Collapsible', label: 'Diff' })
+  const diff = view.find({ type: 'CodeView', text: /\+new/ })
+  assert.equal(diff?.props.language, 'diff')
+  await view.press({ type: 'ListItem', text: /README\.md/ })
+  await view.toggle({ type: 'Collapsible', label: 'Output' })
+  assert.ok(view.findAll({ type: 'Markdown' }).some((element) => typeof element.props.content === 'string' && element.props.content.includes('Notes')))
   assert.deepEqual(view.errors, [])
   await view.unmount()
 })

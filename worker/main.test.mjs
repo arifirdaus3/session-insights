@@ -46,6 +46,9 @@ test('session activity includes turns older than the 50-turn conversation previe
     assert.deepEqual(result.sessionActivity.recordedEdits, { 'src/old.ts': { added: 2, removed: 1 }, 'C:/Project/latest.ts': { added: 2, removed: 1 } })
     assert.deepEqual(result.history[0].files, ['C:/Project/latest.ts'])
     assert.deepEqual(result.history[0].fileStats['C:/Project/latest.ts'], { added: 2, removed: 1 })
+    const latestFiles = result.history[0].activityGroups.flatMap((group) => group.activities).filter((activity) => activity.kind === 'file')
+    assert.ok(latestFiles.some((activity) => activity.output === '+one'))
+    assert.ok(latestFiles.some((activity) => activity.output === '-old\n+new'))
     assert.equal(result.sessionActivity.durationMs, 50 * 60000)
     assert.deepEqual(result.context, { input: 51, capacity: 1000 })
   } finally {
@@ -168,7 +171,10 @@ test('opencode sessions expose metrics, activity, and command output', async () 
     assert.deepEqual(result.context, { input: 120, capacity: 1000 })
     assert.deepEqual(result.tokenUsage, { totalTokens: 276, inputTokens: 255, cachedTokens: 190, outputTokens: 21 })
     assert.equal(result.sessionActivity.durationMs, 4000)
+    const openCodeFiles = result.history[0].activityGroups.flatMap((group) => group.activities).filter((activity) => activity.kind === 'file')
+    assert.ok(openCodeFiles.some((activity) => activity.text === 'C:/project/a.ts' && activity.output === '@@\n-old\n+new\n+another'))
     assert.deepEqual(await handlers['command.output']({ sessionId: id, itemId: 'call-1' }), { output: 'hi', truncated: false })
+    assert.deepEqual(await handlers['command.output']({ sessionId: id, itemId: 'call-5' }), { output: 'skill', truncated: false })
     assert.deepEqual(await handlers['command.detail']({ sessionId: id, itemId: 'call-1' }), { command: 'echo hi', truncated: false })
     const mapped = await handlers['metrics.byOrcaSession']({ session: orcaId })
     assert.equal(mapped.metrics.turns, 1)
@@ -220,6 +226,7 @@ test('codex maps image, extension, and nested tools to tool activities', async (
       ['exec', []],
     ])
     assert.deepEqual(result.sessionActivity.tools, [{ name: 'exec', count: 4 }])
+    assert.deepEqual(await handlers['command.output']({ sessionId: id, itemId: 'ext-1' }), { output: '[\n  {},\n  {}\n]', truncated: false })
   } finally {
     if (previousProfile === undefined) delete process.env.USERPROFILE
     else process.env.USERPROFILE = previousProfile

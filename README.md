@@ -12,7 +12,7 @@ Session Insights brings your Orca workspace sessions into one sidebar, so you ca
 
 - **Get oriented quickly:** see active agents and session history in your workspace.
 - **Understand usage:** inspect recorded token totals, context usage, models, and requests for supported Codex and OpenCode sessions.
-- **Follow the work:** explore recorded tools, skills, commands, and file changes, including command output when available.
+- **Follow the work:** explore recorded tools, skills, commands, and file changes, including command and tool output and file diffs when available.
 - **Pick up the thread:** preview recent conversation turns without leaving the sidebar.
 - **Work across environments:** browse sessions in a connected remote Orca environment.
 
@@ -30,7 +30,7 @@ When no local agent is available, the panel automatically selects a remote works
 
 - For local Codex sessions, the worker reads local Codex session files to calculate metrics and display conversation previews. For local OpenCode v2 sessions, the worker reads the OpenCode SQLite database at `~/.local/share/opencode/opencode.db` (or `$XDG_DATA_HOME/opencode/opencode.db`) and uses `~/.cache/opencode/models.json` for model context capacity when available. When using a paired remote environment, requested session data is transferred from the remote Orca runtime to this computer.
 - Conversation previews show at most the latest 50 turns. Session totals use recorded session data, including older turns.
-- Context usage and per-request tokens depend on data recorded by Codex or OpenCode. Skill names, tool calls, file changes, and command output may be incomplete when the session format does not record them in a recognized form. For OpenCode, `write` calls record the file path but not patch statistics.
+- Context usage and per-request tokens depend on data recorded by Codex or OpenCode. Skill names, tool calls, file changes, command and tool output, and file diffs may be incomplete when the session format does not record them in a recognized form. For OpenCode, `write` calls record the file path but not patch statistics.
 - Recorded edit counts describe confirmed edits found in the session, not the final Git diff. A non-zero command exit does not always indicate a failure.
 - Detailed metrics require a readable local session file or database on the computer hosting the session. Copying requires Windows or macOS.
 
