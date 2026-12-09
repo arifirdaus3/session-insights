@@ -8,7 +8,7 @@ test('Negative Case: failed command shows output only after it is expanded', asy
     'sessions.list': { sessions: [], truncated: false },
     'command.output': { output: 'error details\nsecond line', truncated: true },
     'command.detail': { command: 'echo hello\nexit 1', truncated: false },
-    'codex.metrics': { turns: 1, sessionActivity: { tools: [{ name: 'exec', count: 4 }], skills: ['ui', 'typescript'], failedCommands: 1, failedActivities: [{ kind: 'command', text: 'echo hello', truncated: true, status: 'failed', exitCode: 1, duration: 0.2, itemId: 'exec-1', hasOutput: true }], models: ['example-model'], llmRequests: 51, files: ['src/old.ts'], recordedEdits: { 'src/old.ts': { added: 2, removed: 1 } }, durationMs: 7200000 }, context: { input: 80, capacity: 1000 }, tokenUsage: { totalTokens: 100, inputTokens: 80, cachedTokens: 30, outputTokens: 20 }, historyTruncated: false, history: [{ id: 'turn-1', startedAt: 1796650000000, request: 'Hello', response: 'Done', llmRequests: 1, contextWindow: 1000, requests: [{ id: 'request-1', input: 80, cached: 30, output: 20 }], tools: [], files: ['src/a.ts', 'src/b.ts', 'src/c.ts'], fileStats: {}, skills: [], commands: [], activities: [], activityGroups: [{ name: 'exec', activities: [{ kind: 'command', text: 'echo hello\nexit 1', status: 'failed', exitCode: 1, duration: 0.2, itemId: 'exec-1', hasOutput: true, stats: null }] }] }] }
+    'session.metrics': { turns: 1, sessionActivity: { tools: [{ name: 'exec', count: 4 }], skills: ['ui', 'typescript'], failedCommands: 1, failedActivities: [{ kind: 'command', text: 'echo hello', truncated: true, status: 'failed', exitCode: 1, duration: 0.2, itemId: 'exec-1', hasOutput: true }], models: ['example-model'], llmRequests: 51, files: ['src/old.ts'], recordedEdits: { 'src/old.ts': { added: 2, removed: 1 } }, durationMs: 7200000 }, context: { input: 80, capacity: 1000 }, tokenUsage: { totalTokens: 100, inputTokens: 80, cachedTokens: 30, outputTokens: 20 }, historyTruncated: false, history: [{ id: 'turn-1', startedAt: 1796650000000, request: 'Hello', response: 'Done', llmRequests: 1, contextWindow: 1000, requests: [{ id: 'request-1', input: 80, cached: 30, output: 20 }], tools: [], files: ['src/a.ts', 'src/b.ts', 'src/c.ts'], fileStats: {}, skills: [], commands: [], activities: [], activityGroups: [{ name: 'exec', activities: [{ kind: 'command', text: 'echo hello\nexit 1', status: 'failed', exitCode: 1, duration: 0.2, itemId: 'exec-1', hasOutput: true, stats: null }] }] }] }
   } })
   const view = await mount(panel, { host })
 
@@ -58,7 +58,7 @@ test('Negative Case: failed command shows output only after it is expanded', asy
 test('Edge Case: a long conversation opens without exceeding layout limits', async () => {
   const activity = { kind: 'command', text: 'echo hello', status: 'success', exitCode: 0, duration: 0.2, stats: null }
   const history = Array.from({ length: 50 }, (_, index) => ({ id: `turn-${index}`, request: 'Hello', response: 'Done', llmRequests: 1, contextWindow: 1000, requests: [{ id: `request-${index}`, input: 80, cached: 30, output: 20 }], tools: [], files: [], fileStats: {}, skills: [], commands: [], activities: [], activityGroups: [{ name: 'exec', activities: Array.from({ length: 100 }, () => activity) }] }))
-  const host = mockHost({ results: { 'agents.list': { agents: [{ agent: 'codex', terminalId: null, sessionId: 'test-session', title: 'Long session', state: 'done', stateStartedAt: 0 }] } }, requests: { 'sessions.list': { sessions: [], truncated: false }, 'codex.metrics': { turns: 73, tokenUsage: { totalTokens: 100, inputTokens: 80, cachedTokens: 30, outputTokens: 20 }, historyTruncated: true, history } } })
+  const host = mockHost({ results: { 'agents.list': { agents: [{ agent: 'codex', terminalId: null, sessionId: 'test-session', title: 'Long session', state: 'done', stateStartedAt: 0 }] } }, requests: { 'sessions.list': { sessions: [], truncated: false }, 'session.metrics': { turns: 73, tokenUsage: { totalTokens: 100, inputTokens: 80, cachedTokens: 30, outputTokens: 20 }, historyTruncated: true, history } } })
   const view = await mount(panel, { host })
   await view.toggle({ type: 'Collapsible', text: /Long session/ })
   await view.toggle({ type: 'Collapsible', label: 'Conversation · latest 50 of 73 turns' })
@@ -75,7 +75,7 @@ test('Edge Case: a long conversation opens without exceeding layout limits', asy
 
 test('Positive Case: context thresholds use warning and danger tones', async () => {
   for (const [input, expected] of [[74, 'neutral'], [75, 'warning'], [90, 'danger']] as const) {
-    const host = mockHost({ results: { 'agents.list': { agents: [{ agent: 'codex', terminalId: null, sessionId: 'session', title: 'Threshold test', state: 'working', stateStartedAt: 0 }] } }, requests: { 'sessions.list': { sessions: [], truncated: false }, 'codex.metrics': { turns: 0, tokenUsage: null, context: { input, capacity: 100 }, sessionActivity: { tools: [], skills: [], failedCommands: 0, failedActivities: [], models: [], llmRequests: 0, files: [], recordedEdits: {}, durationMs: null }, history: [], historyTruncated: false } } })
+    const host = mockHost({ results: { 'agents.list': { agents: [{ agent: 'codex', terminalId: null, sessionId: 'session', title: 'Threshold test', state: 'working', stateStartedAt: 0 }] } }, requests: { 'sessions.list': { sessions: [], truncated: false }, 'session.metrics': { turns: 0, tokenUsage: null, context: { input, capacity: 100 }, sessionActivity: { tools: [], skills: [], failedCommands: 0, failedActivities: [], models: [], llmRequests: 0, files: [], recordedEdits: {}, durationMs: null }, history: [], historyTruncated: false } } })
     const view = await mount(panel, { host })
     assert.equal(view.find({ type: 'Text', text: '● Working' })?.props.tone, 'accent')
     await view.toggle({ type: 'Collapsible', text: /Threshold test/ })
@@ -92,7 +92,7 @@ test('Positive Case: JSON output can be formatted, shown raw, and copied raw', a
     'sessions.list': { sessions: [], truncated: false },
     'command.output': { output: raw, truncated: false },
     'text.copy': { copied: true },
-    'codex.metrics': { turns: 1, tokenUsage: null, context: null, sessionActivity: { tools: [], skills: [], failedCommands: 1, failedActivities: [{ kind: 'command', text: 'test', status: 'failed', exitCode: 1, duration: 1, itemId: 'exec-1', hasOutput: true }], models: [], llmRequests: 0, files: [], recordedEdits: {}, durationMs: null }, history: [], historyTruncated: false }
+    'session.metrics': { turns: 1, tokenUsage: null, context: null, sessionActivity: { tools: [], skills: [], failedCommands: 1, failedActivities: [{ kind: 'command', text: 'test', status: 'failed', exitCode: 1, duration: 1, itemId: 'exec-1', hasOutput: true }], models: [], llmRequests: 0, files: [], recordedEdits: {}, durationMs: null }, history: [], historyTruncated: false }
   } })
   const view = await mount(panel, { host })
   await view.toggle({ type: 'Collapsible', text: /JSON test/ })
@@ -162,6 +162,19 @@ test('Negative Case: remote preview remains readable when detailed metrics are u
   assert.ok(view.find({ type: 'Text', text: 'Detailed activity unavailable' }))
   await view.toggle({ type: 'Collapsible', label: 'Details' })
   assert.ok(view.find({ type: 'Markdown' }))
+  assert.deepEqual(view.errors, [])
+  await view.unmount()
+})
+
+test('Positive Case: opencode2 sessions use the shared metrics request', async () => {
+  const host = mockHost({ results: { 'agents.list': { agents: [{ agent: 'opencode2', terminalId: null, sessionId: 'ses_test', title: 'OpenCode session', state: 'done', stateStartedAt: 0 }] } }, requests: {
+    'sessions.list': { sessions: [], truncated: false },
+    'session.metrics': { turns: 1, tokenUsage: null, context: null, sessionActivity: { tools: [], skills: [], failedCommands: 0, failedActivities: [], models: [], llmRequests: 0, files: [], recordedEdits: {}, durationMs: null }, history: [], historyTruncated: false }
+  } })
+  const view = await mount(panel, { host })
+  await view.toggle({ type: 'Collapsible', text: /OpenCode session/ })
+  const request = host.callsOf('plugin.request').find((call) => (call as { name?: string }).name === 'session.metrics')
+  assert.equal((request as { input?: { agent?: string } } | undefined)?.input?.agent, 'opencode2')
   assert.deepEqual(view.errors, [])
   await view.unmount()
 })

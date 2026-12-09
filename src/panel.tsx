@@ -17,6 +17,7 @@ declare module 'orca' {
     'remote.read': { input: { environment: string; session: string }; output: { entries: RemoteEntry[]; limited: boolean } }
     'session.copy': { input: { sessionId: string }; output: { copied: boolean } }
     'sessions.list': { input: undefined; output: { sessions: Session[]; truncated: boolean } }
+    'session.metrics': { input: { sessionId: string; agent: string | null }; output: CodexMetrics | null }
     'codex.metrics': { input: { sessionId: string }; output: CodexMetrics | null }
     'command.output': { input: { sessionId: string; itemId: string }; output: { output: string | null; truncated: boolean } | null }
     'command.detail': { input: { sessionId: string; itemId: string }; output: { command: string | null; truncated: boolean } | null }
@@ -52,6 +53,7 @@ const openConversation = atom<string | null>(null)
 const openDetails = atom<string | null>(null)
 const openSummaryFiles = atom<string | null>(null)
 const openFailed = atom<string | null>(null)
+const supportedAgents = new Set(['codex', 'opencode2', 'opencode'])
 let feedbackTimer: ReturnType<typeof setTimeout> | undefined
 let copyTimer: ReturnType<typeof setTimeout> | undefined
 let requestId = 0
@@ -66,10 +68,10 @@ async function refresh(): Promise<void> {
   if (agentResult.status === 'fulfilled') {
     set(agents, agentResult.value.agents)
     set(error, null)
-    const codexAgents = agentResult.value.agents.filter((agent) => agent.agent === 'codex' && agent.sessionId)
+    const codexAgents = agentResult.value.agents.filter((agent) => agent.agent !== null && supportedAgents.has(agent.agent) && agent.sessionId)
     const results = await Promise.all(codexAgents.map(async (agent) => {
       if (!agent.sessionId) return null
-      try { return { id: agent.sessionId, value: await plugin.request('codex.metrics', { sessionId: agent.sessionId }), error: null } }
+      try { return { id: agent.sessionId, value: await plugin.request('session.metrics', { sessionId: agent.sessionId, agent: agent.agent }), error: null } }
       catch (cause) { return { id: agent.sessionId, value: read(metrics)[agent.sessionId] ?? null, error: cause instanceof Error ? cause.message : 'Failed to load session metrics.' } }
     }))
     if (current !== requestId) return

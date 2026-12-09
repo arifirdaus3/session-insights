@@ -95,3 +95,87 @@ test('remote metrics resolve the Orca session to the recorded Codex session', as
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('opencode sessions expose metrics, activity, and command output', async () => {
+  const { DatabaseSync } = await import('node:sqlite')
+  const root = await mkdtemp(join(tmpdir(), 'session-insights-opencode-'))
+  const previousData = process.env.XDG_DATA_HOME
+  const previousCache = process.env.XDG_CACHE_HOME
+  const previousOrca = process.env.ORCA_USER_DATA_PATH
+  const orcaId = '44444444-4444-4444-4444-444444444444'
+  const id = 'ses_test0000000000000000000000'
+  try {
+    process.env.XDG_DATA_HOME = join(root, 'data')
+    process.env.XDG_CACHE_HOME = join(root, 'cache')
+    process.env.ORCA_USER_DATA_PATH = join(root, 'orca')
+    await mkdir(join(root, 'data', 'opencode'), { recursive: true })
+    await mkdir(join(root, 'cache', 'opencode'), { recursive: true })
+    await mkdir(join(root, 'orca'), { recursive: true })
+    await writeFile(join(root, 'cache', 'opencode', 'models.json'), JSON.stringify({ provider: { models: { model: { limit: { context: 1000 } } } } }))
+    const db = new DatabaseSync(join(root, 'data', 'opencode', 'opencode.db'))
+    db.exec('CREATE TABLE session_v2 (id TEXT PRIMARY KEY, tokens_input INTEGER, tokens_output INTEGER, tokens_reasoning INTEGER, tokens_cache_read INTEGER, time_created INTEGER, time_updated INTEGER)')
+    db.exec('CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, type TEXT NOT NULL, seq INTEGER NOT NULL, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL)')
+    db.exec('CREATE TABLE session_part (message_id TEXT NOT NULL, session_id TEXT NOT NULL, ordinal INTEGER NOT NULL, type TEXT NOT NULL, call_id TEXT, time_created INTEGER NOT NULL, time_updated INTEGER NOT NULL, data TEXT NOT NULL, PRIMARY KEY(message_id, ordinal))')
+    db.prepare('INSERT INTO session_v2 VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, 60, 18, 2, 190, 1000, 5000)
+    db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)').run('msg-user', id, 'user', 1, 1000, 1000, JSON.stringify({ text: 'Do work' }))
+    db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)').run('msg-a1', id, 'assistant', 2, 1500, 1500, JSON.stringify({ model: { id: 'model', providerID: 'provider' }, tokens: { input: 10, output: 5, reasoning: 2, cache: { read: 90 } }, time: { created: 1500, completed: 2000 } }))
+    db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)').run('msg-a3', id, 'assistant', 3, 2100, 2100, JSON.stringify({ model: { id: 'model', providerID: 'provider' }, tokens: { input: 30, output: 3, reasoning: 0, cache: { read: 0 } }, time: { created: 2100, completed: 2500 } }))
+    db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)').run('msg-a2', id, 'assistant', 4, 2600, 2600, JSON.stringify({ model: { id: 'model', providerID: 'provider' }, tokens: { input: 20, output: 10, reasoning: 0, cache: { read: 100 } }, time: { created: 2600, completed: 3000 } }))
+    db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?, ?)').run('msg-idle', id, 'idle', 5, 3500, 3500, JSON.stringify({ time: { created: 3500 }, outcome: 'succeeded' }))
+    const parts = [
+      ['msg-a1', 0, 'text', null, { type: 'text', text: 'Working' }],
+      ['msg-a1', 1, 'tool', 'call-1', { type: 'tool', id: 'call-1', name: 'shell', state: { status: 'completed', input: { command: 'echo hi' }, content: [{ type: 'text', text: 'hi' }], metadata: { exit: 0 } }, time: { created: 1500, completed: 1700 } }],
+      ['msg-a1', 2, 'tool', 'call-2', { type: 'tool', id: 'call-2', name: 'edit', state: { status: 'completed', input: { path: 'C:/project/a.ts' }, metadata: { files: [{ file: 'C:/project/a.ts', patch: '@@\n-old\n+new\n+another' }] } } }],
+      ['msg-a1', 3, 'tool', 'call-3', { type: 'tool', id: 'call-3', name: 'skill', state: { status: 'completed', input: { id: 'ui' }, content: [{ type: 'text', text: '<skill_content name="ui">' }] } }],
+      ['msg-a1', 4, 'tool', 'call-4', { type: 'tool', id: 'call-4', name: 'edit', state: { status: 'completed', input: { path: 'C:/project/b.ts' }, metadata: { files: [{ file: 'C:/project/b.ts', patch: '@@\n+line' }] } } }],
+      ['msg-a1', 5, 'tool', 'call-5', { type: 'tool', id: 'call-5', name: 'read', state: { status: 'completed', input: { path: 'C:/project/skills/foo/SKILL.md' }, content: [{ type: 'text', text: 'skill' }] } }],
+      ['msg-a3', 0, 'tool', 'call-6', { type: 'tool', id: 'call-6', name: 'edit', state: { status: 'completed', input: { path: 'C:/project/c.ts' }, metadata: { files: [{ file: 'C:/project/c.ts', patch: '@@\n+x\n+y' }] } } }],
+      ['msg-a2', 0, 'text', null, { type: 'text', text: 'Done' }],
+    ]
+    for (const [messageId, ordinal, type, callId, data] of parts) {
+      db.prepare('INSERT INTO session_part VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(messageId, id, ordinal, type, callId, 1500, 1500, JSON.stringify(data))
+    }
+    db.close()
+    const orca = new DatabaseSync(join(root, 'orca', 'agent-session-domain.db'))
+    orca.exec('CREATE TABLE agent_session_records (session_id TEXT PRIMARY KEY, record_json TEXT NOT NULL)')
+    orca.prepare('INSERT INTO agent_session_records VALUES (?, ?)').run(orcaId, JSON.stringify({ provider: 'opencode2', providerHandleChain: [{ handle: { nativeId: id } }] }))
+    orca.close()
+    const handlers = {}
+    activate({ panels: { handle(name, fn) { handlers[name] = fn } }, host: { has(name) { return name === 'agent.listSessions' }, async call() { return { sessions: [{ sessionId: id, agent: 'opencode2', branch: 'main', messageCount: 4 }] } } } })
+    const result = await handlers['session.metrics']({ sessionId: id, agent: 'opencode2' })
+    assert.equal(result.turns, 1)
+    assert.equal(result.history[0].request, 'Do work')
+    assert.equal(result.history[0].response, 'Done')
+    assert.equal(result.history[0].requests.length, 3)
+    assert.deepEqual(result.history[0].requests[0], { id: 'msg-a1', model: 'provider/model', input: 100, cached: 90, output: 7, total: 107 })
+    assert.deepEqual(result.history[0].requests[1], { id: 'msg-a3', model: 'provider/model', input: 30, cached: 0, output: 3, total: 33 })
+    assert.deepEqual(result.history[0].requests[2], { id: 'msg-a2', model: 'provider/model', input: 120, cached: 100, output: 10, total: 130 })
+    assert.deepEqual(result.history[0].files, ['C:/project/a.ts', 'C:/project/b.ts', 'C:/project/c.ts'])
+    assert.deepEqual(result.history[0].fileStats['C:/project/a.ts'], { added: 2, removed: 1 })
+    assert.deepEqual(result.history[0].fileStats['C:/project/b.ts'], { added: 1, removed: 0 })
+    assert.deepEqual(result.history[0].fileStats['C:/project/c.ts'], { added: 2, removed: 0 })
+    assert.deepEqual(result.history[0].activityGroups.map((group) => [group.name, group.activities.length]), [['shell, edit', 3], ['edit', 1]])
+    assert.deepEqual(result.sessionActivity.tools, [{ name: 'shell', count: 1 }, { name: 'edit', count: 3 }, { name: 'skill', count: 1 }, { name: 'read', count: 1 }])
+    assert.deepEqual(result.sessionActivity.skills, ['ui', 'foo'])
+    assert.deepEqual(result.sessionActivity.files, ['C:/project/a.ts', 'C:/project/b.ts', 'C:/project/c.ts'])
+    assert.deepEqual(result.sessionActivity.recordedEdits, { 'C:/project/a.ts': { added: 2, removed: 1 }, 'C:/project/b.ts': { added: 1, removed: 0 }, 'C:/project/c.ts': { added: 2, removed: 0 } })
+    assert.equal(result.sessionActivity.failedCommands, 0)
+    assert.equal(result.sessionActivity.llmRequests, 3)
+    assert.deepEqual(result.sessionActivity.models, ['provider/model'])
+    assert.deepEqual(result.context, { input: 120, capacity: 1000 })
+    assert.deepEqual(result.tokenUsage, { totalTokens: 270, inputTokens: 250, cachedTokens: 190, outputTokens: 20 })
+    assert.equal(result.sessionActivity.durationMs, 4000)
+    assert.deepEqual(await handlers['command.output']({ sessionId: id, itemId: 'call-1' }), { output: 'hi', truncated: false })
+    assert.deepEqual(await handlers['command.detail']({ sessionId: id, itemId: 'call-1' }), { command: 'echo hi', truncated: false })
+    const mapped = await handlers['metrics.byOrcaSession']({ session: orcaId })
+    assert.equal(mapped.metrics.turns, 1)
+    assert.equal(mapped.providerId, id)
+    assert.equal(mapped.metadata.agent, 'opencode2')
+    assert.equal(await handlers['session.metrics']({ sessionId: 'ses_missing', agent: 'opencode2' }), null)
+  } finally {
+    if (previousData === undefined) delete process.env.XDG_DATA_HOME; else process.env.XDG_DATA_HOME = previousData
+    if (previousCache === undefined) delete process.env.XDG_CACHE_HOME; else process.env.XDG_CACHE_HOME = previousCache
+    if (previousOrca === undefined) delete process.env.ORCA_USER_DATA_PATH; else process.env.ORCA_USER_DATA_PATH = previousOrca
+    await rm(root, { recursive: true, force: true })
+  }
+})

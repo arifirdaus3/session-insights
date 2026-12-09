@@ -1,4 +1,4 @@
-import { readdir, open } from 'node:fs/promises'
+import { access, readdir, readFile, stat, open } from 'node:fs/promises'
 import { createReadStream } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -16,6 +16,77 @@ async function orcaCli(args) {
 function remoteId(value) {
   if (typeof value !== 'string' || !/^[a-f0-9-]{36}$/i.test(value)) throw new Error('Invalid remote identifier')
   return value
+}
+
+const OPENCODE_SESSION_ID = /^ses_[A-Za-z0-9]+$/
+const numberOrNull = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
+const positiveOrNull = (value) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null
+const oneLine = (value) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, 300) : ''
+function parseJson(value) {
+  if (value && typeof value === 'object') return value
+  if (typeof value !== 'string') return null
+  try { return JSON.parse(value) } catch { return null }
+}
+function pathKey(path) {
+  const normalized = path.replace(/\\/g, '/')
+  return /^[a-z]:\//i.test(normalized) ? normalized.toLowerCase() : normalized
+}
+function recordSkillReads(turn, command) {
+  if (typeof command !== 'string') return
+  for (const match of command.matchAll(/^\s*(?:Get-Content|cat|head|less)\s+(?:-Raw\s+)?['"]?[^\r\n'"\s;|]*[\\/]skills[\\/]([^\\/"'\s]+)[\\/]SKILL\.md(?=['"\s;|]|$)/gi)) {
+    if (!turn.skills.includes(match[1])) turn.skills.push(match[1])
+  }
+}
+function addTurnFile(turn, path) {
+  const existing = turn.files.find((file) => pathKey(file) === pathKey(path))
+  if (existing) return existing
+  turn.files.push(path)
+  return path
+}
+function patchLineStats(patch) {
+  let added = 0
+  let removed = 0
+  for (const line of patch.split(/\r?\n/)) {
+    if (line.startsWith('+++') || line.startsWith('---')) continue
+    if (line.startsWith('+')) added++
+    else if (line.startsWith('-')) removed++
+  }
+  return { added, removed }
+}
+
+function openCodeDbCandidates() {
+  const home = homedir()
+  const dataHome = process.env.XDG_DATA_HOME || join(home, '.local', 'share')
+  const candidates = [join(dataHome, 'opencode', 'opencode.db')]
+  if (process.platform === 'darwin') candidates.push(join(home, 'Library', 'Application Support', 'opencode', 'opencode.db'))
+  if (process.platform === 'win32' && process.env.LOCALAPPDATA) candidates.push(join(process.env.LOCALAPPDATA, 'opencode', 'opencode.db'))
+  return candidates
+}
+
+async function findOpenCodeDb() {
+  for (const path of openCodeDbCandidates()) {
+    try { await access(path); return path } catch { /* Try the next known data directory. */ }
+  }
+  return null
+}
+
+let openCodeModels = null
+let openCodeModelsStamp = null
+async function openCodeContextLimit(providerId, modelId) {
+  if (!providerId || !modelId) return null
+  const cacheHome = process.env.XDG_CACHE_HOME || join(homedir(), '.cache')
+  const path = join(cacheHome, 'opencode', 'models.json')
+  try {
+    const info = await stat(path)
+    const stamp = `${path}:${info.mtimeMs}:${info.size}`
+    if (openCodeModelsStamp !== stamp) {
+      const parsed = parseJson(await readFile(path, 'utf8'))
+      openCodeModels = parsed && typeof parsed === 'object' ? parsed.providers && typeof parsed.providers === 'object' ? parsed.providers : parsed : null
+      openCodeModelsStamp = openCodeModels ? stamp : null
+    }
+  } catch { /* Model metadata is optional; context capacity stays unknown. */ }
+  const context = openCodeModels?.[providerId]?.models?.[modelId]?.limit?.context
+  return positiveOrNull(context)
 }
 
 async function findSession(root, id, depth = 0) {
@@ -63,24 +134,7 @@ async function codexMetrics(id, outputId = null, commandOnly = false) {
     const pendingCalls = new Map()
     let currentTurn = null
     let lastActivityAt = null
-    const oneLine = (value) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, 300) : ''
-    const fileKey = (path) => {
-      const normalized = path.replace(/\\/g, '/')
-      return /^[a-z]:\//i.test(normalized) ? normalized.toLowerCase() : normalized
-    }
-    const addTurnFile = (turn, path) => {
-      const existing = turn.files.find((file) => fileKey(file) === fileKey(path))
-      if (existing) return existing
-      turn.files.push(path)
-      return path
-    }
     const textOf = (content) => Array.isArray(content) ? content.map((part) => typeof part?.text === 'string' ? part.text : '').filter(Boolean).join(' ') : typeof content === 'string' ? content : ''
-    const recordSkillReads = (turn, command) => {
-      if (typeof command !== 'string') return
-      for (const match of command.matchAll(/^\s*(?:Get-Content|cat|head|less)\s+(?:-Raw\s+)?['"]?[^\r\n'"\s;|]*[\\/]skills[\\/]([^\\/"'\s]+)[\\/]SKILL\.md(?=['"\s;|]|$)/gi)) {
-        if (!turn.skills.includes(match[1])) turn.skills.push(match[1])
-      }
-    }
     for await (const line of lines) {
       let record
       try { record = JSON.parse(line) } catch { continue }
@@ -329,6 +383,238 @@ async function codexMetrics(id, outputId = null, commandOnly = false) {
   } finally { await handle.close() }
 }
 
+function readOpenCodePart(db, sessionId, itemId, commandOnly) {
+  let row = db.prepare('SELECT data FROM session_part WHERE session_id = ? AND call_id = ? LIMIT 1').get(sessionId, itemId)
+  if (!row) {
+    try { row = db.prepare("SELECT data FROM session_part WHERE session_id = ? AND json_extract(data, '$.id') = ? LIMIT 1").get(sessionId, itemId) } catch { row = null }
+  }
+  if (!row) return null
+  const data = parseJson(row.data)
+  if (!data) return null
+  const state = data.state && typeof data.state === 'object' ? data.state : {}
+  const command = typeof state.input?.command === 'string' ? state.input.command : null
+  if (commandOnly) return { command: command ? command.slice(0, 32000) : null, truncated: command != null && command.length > 32000 }
+  const text = Array.isArray(state.content) ? state.content.map((part) => typeof part?.text === 'string' ? part.text : '').filter(Boolean).join('\n') : ''
+  const error = typeof state.error?.message === 'string' ? state.error.message : ''
+  const output = text || error
+  return { output: output ? output.slice(0, 32000) : null, truncated: output.length > 32000 }
+}
+
+async function openCodeMetrics(id, outputId = null, commandOnly = false) {
+  if (typeof id !== 'string' || !OPENCODE_SESSION_ID.test(id)) return null
+  const file = await findOpenCodeDb()
+  if (!file) return null
+  const { DatabaseSync } = await import('node:sqlite')
+  let db
+  try { db = new DatabaseSync(file, { readOnly: true }) } catch { return null }
+  try {
+    if (outputId !== null) return readOpenCodePart(db, id, outputId, commandOnly)
+    const session = db.prepare('SELECT tokens_input, tokens_output, tokens_reasoning, tokens_cache_read, time_created, time_updated FROM session_v2 WHERE id = ?').get(id)
+    if (!session) return null
+    const messages = db.prepare('SELECT id, type, seq, time_created, data FROM session_message WHERE session_id = ? ORDER BY seq').all(id)
+    if (!messages.length) return null
+    const parts = new Map()
+    for (const row of db.prepare('SELECT message_id, ordinal, type, call_id, data FROM session_part WHERE session_id = ? ORDER BY ordinal').all(id)) {
+      const list = parts.get(row.message_id) ?? []
+      list.push(row)
+      parts.set(row.message_id, list)
+    }
+    const history = []
+    const contextLimits = new Map()
+    let currentTurn = null
+    let firstStartedAt = null
+    let lastActivityAt = null
+    const contextLimit = async (providerId, modelId) => {
+      const key = `${providerId ?? ''}/${modelId ?? ''}`
+      if (!contextLimits.has(key)) contextLimits.set(key, await openCodeContextLimit(providerId, modelId))
+      return contextLimits.get(key)
+    }
+    const ensureTurn = (message, timestamp) => {
+      const data = parseJson(message.data) ?? {}
+      currentTurn = { id: message.id, startedAt: Number.isFinite(timestamp) ? timestamp : null, request: oneLine(typeof data.text === 'string' ? data.text : ''), response: '', tools: [], activities: [], activityGroups: [], commands: [], files: [], fileStats: {}, skills: [], llmResponses: [], contextWindow: null }
+      history.push(currentTurn)
+      if (firstStartedAt == null) firstStartedAt = currentTurn.startedAt
+      return currentTurn
+    }
+    const addTool = (turn, part, data, batch) => {
+      const state = data.state && typeof data.state === 'object' ? data.state : {}
+      const name = oneLine(data.name) || 'Tool'
+      const input = state.input && typeof state.input === 'object' ? state.input : {}
+      const command = typeof input.command === 'string' ? input.command : null
+      const exitCode = numberOrNull(state.metadata?.exit)
+      let status = state.status === 'completed' ? 'success' : state.status === 'error' ? 'failed' : 'unknown'
+      if (exitCode != null && exitCode !== 0) status = 'failed'
+      if (state.error && typeof state.error === 'object' && status !== 'failed') status = 'failed'
+      const duration = typeof data.time?.completed === 'number' && typeof data.time?.created === 'number' ? (data.time.completed - data.time.created) / 1000 : null
+      const itemId = typeof data.id === 'string' ? data.id : typeof part.call_id === 'string' ? part.call_id : null
+      const content = Array.isArray(state.content) ? state.content.map((entry) => typeof entry?.text === 'string' ? entry.text : '').filter(Boolean).join('\n') : ''
+      const changes = Array.isArray(state.metadata?.files) ? state.metadata.files.filter((change) => change && typeof change.file === 'string') : []
+      const directPath = (name === 'edit' || name === 'write') && typeof input.path === 'string' ? input.path : null
+      const paths = []
+      for (const change of changes) if (!paths.some((path) => pathKey(path) === pathKey(change.file))) paths.push(change.file)
+      if (directPath && !paths.some((path) => pathKey(path) === pathKey(directPath))) paths.push(directPath)
+      for (const change of changes) {
+        const path = addTurnFile(turn, change.file)
+        if (typeof change.patch === 'string' && status === 'success') {
+          const stats = patchLineStats(change.patch)
+          const previous = turn.fileStats[path] ?? { added: 0, removed: 0 }
+          turn.fileStats[path] = { added: previous.added + stats.added, removed: previous.removed + stats.removed }
+        }
+      }
+      if (directPath) addTurnFile(turn, directPath)
+      const activities = paths.map((path) => {
+        const patch = changes.find((change) => pathKey(change.file) === pathKey(path))?.patch
+        return { kind: 'file', text: path, status, exitCode: null, duration: null, stats: typeof patch === 'string' ? patchLineStats(patch) : null }
+      })
+      if (command) {
+        activities.push({ kind: 'command', text: command, status, exitCode, duration, itemId, hasOutput: content.length > 0, stats: null })
+        turn.commands.push({ command: oneLine(command), status, exitCode })
+        recordSkillReads(turn, command)
+      }
+      const kind = paths.length && command ? 'File change and command' : paths.length ? 'File change' : command ? 'Command' : name
+      const summary = paths.length ? paths.map((path) => path.split(/[\\/]/).pop()).join(', ') : command ? oneLine(command) : ''
+      turn.tools.push({ name, kind, summary, input: command ? oneLine(command) : oneLine(JSON.stringify(input)), inputKind: command ? 'Command' : 'Tool input', status, exitCode })
+      turn.activities.push(...activities)
+      if (activities.length) {
+        batch.activities.push(...activities)
+        if (!batch.names.includes(name)) batch.names.push(name)
+      }
+      if (name === 'skill' && typeof input.id === 'string' && !turn.skills.includes(input.id)) turn.skills.push(input.id)
+      if ((name === 'read' || name === 'edit' || name === 'write') && typeof input.path === 'string') {
+        const skill = input.path.match(/[\\/]skills[\\/]([^\\/]+)[\\/]SKILL\.md$/i)?.[1]
+        if (skill && !turn.skills.includes(skill)) turn.skills.push(skill)
+      }
+    }
+    for (const message of messages) {
+      const timestamp = numberOrNull(message.time_created)
+      if (timestamp != null && (lastActivityAt == null || timestamp > lastActivityAt)) lastActivityAt = timestamp
+      if (message.type === 'user') { ensureTurn(message, timestamp); continue }
+      if (message.type !== 'assistant') {
+        if (message.type === 'idle') {
+          const completed = parseJson(message.data)?.time?.completed
+          if (typeof completed === 'number' && (lastActivityAt == null || completed > lastActivityAt)) lastActivityAt = completed
+        }
+        continue
+      }
+      if (!currentTurn) continue
+      const turn = currentTurn
+      const data = parseJson(message.data)
+      if (!data) continue
+      const batch = { names: [], activities: [] }
+      for (const part of parts.get(message.id) ?? []) {
+        const partData = parseJson(part.data)
+        if (!partData) continue
+        if (part.type === 'text' && typeof partData.text === 'string') turn.response = oneLine(partData.text) || turn.response
+        else if (part.type === 'tool') addTool(turn, part, partData, batch)
+      }
+      if (batch.activities.length) turn.activityGroups.push({ name: batch.names.join(', '), activities: batch.activities, fallback: [] })
+      const tokens = data.tokens && typeof data.tokens === 'object' ? data.tokens : null
+      if (!tokens) continue
+      const rawInput = numberOrNull(tokens.input)
+      const cached = numberOrNull(tokens.cache?.read)
+      const rawOutput = numberOrNull(tokens.output)
+      const reasoning = numberOrNull(tokens.reasoning)
+      const input = rawInput != null || cached != null ? (rawInput ?? 0) + (cached ?? 0) : null
+      const output = rawOutput != null || reasoning != null ? (rawOutput ?? 0) + (reasoning ?? 0) : null
+      const modelData = data.model && typeof data.model === 'object' ? data.model : null
+      const model = modelData ? [modelData.providerID, modelData.id].filter(Boolean).join('/') || null : null
+      if (modelData) {
+        const limit = await contextLimit(typeof modelData.providerID === 'string' ? modelData.providerID : null, typeof modelData.id === 'string' ? modelData.id : null)
+        if (limit != null) turn.contextWindow = limit
+      }
+      turn.llmResponses.push({ id: message.id, model, input, cached, output, total: input != null || output != null ? (input ?? 0) + (output ?? 0) : null })
+      const completed = data.time?.completed
+      if (typeof completed === 'number' && (lastActivityAt == null || completed > lastActivityAt)) lastActivityAt = completed
+    }
+    const toolCounts = new Map()
+    const skills = new Set()
+    const models = new Set()
+    const files = new Map()
+    let llmRequests = 0
+    let failedCommands = 0
+    let context = null
+    let sumInput = 0
+    let sumCached = 0
+    let sumOutput = 0
+    let sawUsage = false
+    const failedActivities = []
+    const addFile = (path) => {
+      const key = pathKey(path)
+      if (!files.has(key)) files.set(key, { path, added: 0, removed: 0, seen: false, incomplete: false })
+      return files.get(key)
+    }
+    for (const turn of history) {
+      for (const tool of turn.tools) toolCounts.set(tool.name, (toolCounts.get(tool.name) ?? 0) + 1)
+      for (const skill of turn.skills) skills.add(skill)
+      llmRequests += turn.llmResponses.length
+      for (const request of turn.llmResponses) {
+        if (request.model) models.add(request.model)
+        if (request.input != null) { sawUsage = true; sumInput += request.input }
+        if (request.cached != null) sumCached += request.cached
+        if (request.output != null) sumOutput += request.output
+      }
+      if (turn.llmResponses.length) {
+        const last = turn.llmResponses[turn.llmResponses.length - 1]
+        context = last.input != null && turn.contextWindow ? { input: last.input, capacity: turn.contextWindow } : null
+      }
+      for (const path of turn.files) addFile(path)
+      for (const group of turn.activityGroups) {
+        for (const activity of group.activities) {
+          if (activity.kind === 'file') {
+            const entry = addFile(activity.text)
+            if (activity.status === 'success' && activity.stats) {
+              entry.added += activity.stats.added
+              entry.removed += activity.stats.removed
+              entry.seen = true
+            } else if (activity.status !== 'failed') entry.incomplete = true
+          } else if (activity.kind === 'command' && activity.status === 'failed') {
+            failedCommands++
+            failedActivities.push({ kind: 'command', text: activity.text.slice(0, 1000), truncated: activity.text.length > 1000, status: 'failed', exitCode: activity.exitCode, duration: activity.duration, itemId: activity.itemId ?? null, hasOutput: activity.hasOutput ?? false })
+          }
+        }
+      }
+    }
+    const sessionInput = numberOrNull(session.tokens_input)
+    const sessionCached = numberOrNull(session.tokens_cache_read)
+    const sessionOutput = numberOrNull(session.tokens_output)
+    const sessionReasoning = numberOrNull(session.tokens_reasoning)
+    const aggregateInput = (sessionInput ?? 0) > 0 || (sessionCached ?? 0) > 0 ? (sessionInput ?? 0) + (sessionCached ?? 0) : sumInput
+    const aggregateCached = (sessionInput ?? 0) > 0 || (sessionCached ?? 0) > 0 ? sessionCached ?? 0 : sumCached
+    const aggregateOutput = (sessionOutput ?? 0) > 0 || (sessionReasoning ?? 0) > 0 ? (sessionOutput ?? 0) + (sessionReasoning ?? 0) : sumOutput
+    const tokenUsage = sawUsage || aggregateInput || aggregateOutput ? { totalTokens: aggregateInput + aggregateOutput, inputTokens: aggregateInput, cachedTokens: aggregateCached, outputTokens: aggregateOutput } : null
+    const lastActivity = Math.max(lastActivityAt ?? 0, numberOrNull(session.time_updated) ?? 0)
+    const durationMs = firstStartedAt != null && lastActivity >= firstStartedAt ? lastActivity - firstStartedAt : null
+    const fileEntries = [...files.values()]
+    return {
+      turns: history.length,
+      tokenUsage,
+      sessionActivity: {
+        tools: [...toolCounts].map(([name, count]) => ({ name, count })),
+        skills: [...skills],
+        failedCommands,
+        failedActivities,
+        models: [...models],
+        llmRequests,
+        files: fileEntries.map((entry) => entry.path),
+        recordedEdits: Object.fromEntries(fileEntries.filter((entry) => entry.seen && !entry.incomplete).map((entry) => [entry.path, { added: entry.added, removed: entry.removed }])),
+        durationMs,
+      },
+      context,
+      history: history.slice(-50).reverse().map(({ llmResponses, ...turn }) => ({ ...turn, activityGroups: turn.activityGroups.map(({ fallback, ...group }) => ({ ...group, activities: group.activities.length ? group.activities : fallback })), llmRequests: llmResponses.length, requests: llmResponses })),
+      historyTruncated: history.length > 50,
+    }
+  } catch {
+    return null
+  } finally {
+    try { db.close() } catch { /* Ignore close errors on read-only databases. */ }
+  }
+}
+
+async function sessionMetrics(id, agent, itemId = null, commandOnly = false) {
+  const opencode = agent === 'opencode2' || agent === 'opencode' || (typeof id === 'string' && OPENCODE_SESSION_ID.test(id))
+  return opencode ? await openCodeMetrics(id, itemId, commandOnly) : await codexMetrics(id, itemId, commandOnly)
+}
+
 /** @type {import('orca/worker').Activate} */
 export default function activate(orca) {
   orca.panels.handle('metrics.byOrcaSession', async (input) => {
@@ -340,19 +626,20 @@ export default function activate(orca) {
       const row = db.prepare('SELECT record_json FROM agent_session_records WHERE session_id = ?').get(session)
       if (!row || typeof row.record_json !== 'string') return null
       const record = JSON.parse(row.record_json)
-      if (record.provider !== 'codex' || !Array.isArray(record.providerHandleChain)) return null
+      const provider = record.provider
+      if ((provider !== 'codex' && provider !== 'opencode2' && provider !== 'opencode') || !Array.isArray(record.providerHandleChain)) return null
       const handle = record.providerHandleChain.at(-1)?.handle
       const providerId = handle?.nativeId || handle?.threadId || handle?.sessionId
       if (input.itemId != null) {
         if (typeof input.itemId !== 'string' || input.itemId.length > 256) return null
-        return await codexMetrics(providerId, input.itemId, input.commandOnly === true)
+        return await sessionMetrics(providerId, provider, input.itemId, input.commandOnly === true)
       }
-      const metrics = await codexMetrics(providerId)
+      const metrics = await sessionMetrics(providerId, provider)
       let metadata = null
       if (typeof providerId === 'string' && orca.host?.has('agent.listSessions')) {
         try {
           const history = await orca.host.call('agent.listSessions', { limit: 200 })
-          metadata = history.sessions.find((entry) => entry.agent === 'codex' && entry.sessionId === providerId) ?? null
+          metadata = history.sessions.find((entry) => entry.agent === provider && entry.sessionId === providerId) ?? null
         } catch { /* Session history is optional. */ }
       }
       return { metrics, providerId: typeof providerId === 'string' ? providerId : null, metadata }
@@ -408,16 +695,20 @@ export default function activate(orca) {
     if (!input || typeof input.text !== 'string' || !input.text.length || input.text.length > 32000 || input.text.includes('\0')) throw new Error('Invalid text.')
     return await copyText(input.text)
   })
+  orca.panels.handle('session.metrics', async (input) => {
+    if (!input || typeof input !== 'object' || typeof input.sessionId !== 'string') return null
+    return await sessionMetrics(input.sessionId, typeof input.agent === 'string' ? input.agent : null)
+  })
   orca.panels.handle('codex.metrics', async (input) => {
     if (!input || typeof input !== 'object' || !('sessionId' in input)) return null
-    return await codexMetrics(input.sessionId)
+    return await sessionMetrics(input.sessionId, typeof input.agent === 'string' ? input.agent : null)
   })
   orca.panels.handle('command.output', async (input) => {
     if (!input || typeof input.sessionId !== 'string' || typeof input.itemId !== 'string' || input.itemId.length > 256) return null
-    return await codexMetrics(input.sessionId, input.itemId)
+    return await sessionMetrics(input.sessionId, typeof input.agent === 'string' ? input.agent : null, input.itemId)
   })
   orca.panels.handle('command.detail', async (input) => {
     if (!input || typeof input.sessionId !== 'string' || typeof input.itemId !== 'string' || input.itemId.length > 256) return null
-    return await codexMetrics(input.sessionId, input.itemId, true)
+    return await sessionMetrics(input.sessionId, typeof input.agent === 'string' ? input.agent : null, input.itemId, true)
   })
 }

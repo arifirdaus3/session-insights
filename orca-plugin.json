@@ -4,8 +4,8 @@
   "name": "Session Insights",
   "publisher": "arifirdaus3",
   "license": "MIT",
-  "version": "0.2.1",
-  "description": "See what Codex is doing and understand token and context usage without leaving your Orca workspace.",
+  "version": "0.3.0",
+  "description": "See what Codex and OpenCode are doing and understand token and context usage without leaving your Orca workspace.",
   "engines": {
     "orca": ">=1.4.259"
   },
@@ -36,7 +36,7 @@
   "main": "worker/main.mjs",
   "cover": {
     "path": "assets/cover.png",
-    "alt": "Session Insights for Codex with a view of session metrics"
+    "alt": "Session Insights for Codex and OpenCode with a view of session metrics"
   },
   "screenshots": [
     {
